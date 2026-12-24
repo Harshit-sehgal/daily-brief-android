@@ -1686,6 +1686,39 @@ private fun AutoPlanDialog(
     onDismissRequest = onDismiss,
     title = { Text("Plan my week") },
     text = {
+      if (com.example.perf.PerfLab.lazyMap) {
+        androidx.compose.foundation.lazy.LazyColumn(
+          verticalArrangement = Arrangement.spacedBy(Space.sm),
+          modifier = Modifier.heightIn(max = 460.dp).testTag("auto_plan"),
+        ) {
+          item { Text(result.explanation, style = MaterialTheme.typography.bodyMedium) }
+          items(result.proposals.size) { index ->
+            val proposal = result.proposals[index]
+            Column {
+              Text(
+                "${titles[proposal.itemId] ?: "Task"} · ${formatter.mediumDay(proposal.startAt)} " +
+                  "${formatter.time(proposal.startAt)}-${formatter.time(proposal.endAt)}",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+              )
+              Text(
+                proposal.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
+          }
+          items(result.unplaced.size) { index ->
+            val unplaced = result.unplaced[index]
+            Text(
+              "${titles[unplaced.itemId] ?: "Task"} - ${unplaced.reason}",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+        return@AlertDialog
+      }
       Column(
         verticalArrangement = Arrangement.spacedBy(Space.sm),
         modifier =

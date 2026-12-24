@@ -53,10 +53,16 @@ android {
     }
   }
 
+  // Measurement branch only: time the non-debuggable build, signed with the debug key.
+  testBuildType = if (providers.gradleProperty("perfLab").isPresent) "release" else "debug"
+  lint { checkReleaseBuilds = false }
+
   buildTypes {
     release {
-      isMinifyEnabled = true
-      isShrinkResources = true
+      val perfLab = providers.gradleProperty("perfLab").isPresent
+      isMinifyEnabled = !perfLab
+      isShrinkResources = !perfLab
+      if (perfLab) signingConfig = signingConfigs.getByName("debug")
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       if (releaseSigningConfigured) {
         signingConfig = signingConfigs.getByName("release")
