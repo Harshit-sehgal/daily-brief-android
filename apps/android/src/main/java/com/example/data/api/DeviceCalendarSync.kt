@@ -42,6 +42,9 @@ object DeviceCalendarSync {
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALENDAR) ==
       PackageManager.PERMISSION_GRANTED
 
+  /** Measurement switch: read RRULE/RDATE from the Instances row instead of one query per event. */
+  @Volatile internal var protoInlineRecurrence = false
+
   fun fetchDeviceCalendars(context: Context, startTimeMs: Long, endTimeMs: Long): CalendarFetch {
     if (!hasPermission(context)) {
       Log.w(TAG, "Calendar permission not granted.")
@@ -62,6 +65,8 @@ object DeviceCalendarSync {
         CalendarContract.Instances.EVENT_LOCATION,
         CalendarContract.Instances.ALL_DAY,
         CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
+        CalendarContract.Instances.RRULE,
+        CalendarContract.Instances.RDATE,
       )
     val coreProjection =
       arrayOf(
@@ -136,7 +141,13 @@ object DeviceCalendarSync {
           val location = (if (locIdx >= 0) c.getString(locIdx) else null)?.trim().orEmpty()
           val calendarName = (if (calNameIdx >= 0) c.getString(calNameIdx) else null).orEmpty()
           val haystack = "$title $description".lowercase()
-          val recurring = recurrenceByEvent.getOrPut(eventId) { isRecurring(context, eventId) }
+          val recurring = recurrenceByEvent.getOrPut(eventId) {
+            val rruleIdx = c.getColumnIndex(CalendarContract.Instances.RRULE)
+            val rdateIdx = c.getColumnIndex(CalendarContract.Instances.RDATE)
+            if (protoInlineRecurrence && rruleIdx >= 0 && rdateIdx >= 0) {
+              !c.getString(rruleIdx).isNullOrBlank() || !c.getString(rdateIdx).isNullOrBlank()
+            } else isRecurring(context, eventId)
+          }
           events.add(
             BriefingEvent(
               // A normal event keeps one identity when DTSTART changes. A

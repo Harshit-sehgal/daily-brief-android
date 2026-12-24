@@ -234,6 +234,13 @@ class BriefingRepository(private val context: Context) {
     includeNotion: Boolean,
   ): SyncOutcome =
     withContext(Dispatchers.IO) {
+      val prefetched =
+        if (protoNotionOutsideLock && includeNotion && readBoolean(SettingKeys.NOTION_ENABLED, false))
+          NotionClient.fetchNotionEvents(
+            readSetting(SettingKeys.NOTION_TOKEN).orEmpty(),
+            readSetting(SettingKeys.NOTION_DB_ID).orEmpty(),
+          )
+        else null
       SCHEDULE_MUTEX.withLock {
       val warnings = mutableListOf<String>()
       val calendarEnabled = readBoolean(SettingKeys.DEVICE_CALENDAR_ENABLED, true)
@@ -250,7 +257,7 @@ class BriefingRepository(private val context: Context) {
       val databaseId = if (notionEnabled) readSetting(SettingKeys.NOTION_DB_ID).orEmpty() else ""
       val notionConfigured = token.isNotBlank() && databaseId.isNotBlank()
       val notionFetch =
-        if (notionEnabled && notionConfigured) NotionClient.fetchNotionEvents(token, databaseId)
+        if (notionEnabled && notionConfigured) prefetched ?: NotionClient.fetchNotionEvents(token, databaseId)
         else null
       if (notionEnabled && !notionConfigured) {
         warnings += "Add your Notion token and database/data-source ID to sync it"
@@ -1194,6 +1201,9 @@ class BriefingRepository(private val context: Context) {
     private val SECRET_MUTEX = Mutex()
     /** Serializes every source reconciliation and direct event mutation process-wide. */
     private val SCHEDULE_MUTEX = Mutex()
+
+    /** Measurement switch. */
+    @Volatile internal var protoNotionOutsideLock = false
     private val DEVICE_SOURCES =
       listOf(EventSource.GOOGLE, EventSource.SAMSUNG, EventSource.DEVICE)
     private const val BRIEF_RETENTION_MS = 60L * 24 * 60 * 60 * 1000

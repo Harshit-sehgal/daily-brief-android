@@ -198,6 +198,41 @@ object AlarmScheduler {
     writeScheduledReminderIds(context, scheduled)
   }
 
+  /** Measurement prototype: touch only reminders whose trigger or text changed. */
+  suspend fun protoDiffEventReminders(
+    context: Context,
+    events: List<BriefingEvent>,
+    leadMinutes: Int,
+  ) = withContext(Dispatchers.IO) {
+    val prefs = context.getSharedPreferences("proto_reminder_ledger", Context.MODE_PRIVATE)
+    val manager = alarmManager(context) ?: return@withContext
+    val now = System.currentTimeMillis()
+    val leadMs = leadMinutes.coerceIn(0, 24 * 60) * 60_000L
+    @Suppress("UNCHECKED_CAST") val armed = prefs.all as Map<String, String>
+    val wanted =
+      events
+        .filter { !it.isAllDay && it.startTime - leadMs > now }
+        .associateBy({ it.id }, { it to "${it.startTime - leadMs}|${it.title}" })
+    (armed.keys - wanted.keys).forEach { cancelEventReminder(manager, context, it) }
+    wanted.forEach { (id, value) ->
+      val (event, key) = value
+      if (armed[id] == key) return@forEach
+      val intent =
+        reminderIntent(
+          context,
+          event,
+          id,
+          formatClock(context, event.startTime),
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ) ?: return@forEach
+      setInexact(manager, event.startTime - leadMs, intent)
+    }
+    prefs.edit {
+      (armed.keys - wanted.keys).forEach(::remove)
+      wanted.forEach { (id, value) -> if (armed[id] != value.second) putString(id, value.second) }
+    }
+  }
+
   suspend fun cancelEventReminders(context: Context, events: List<BriefingEvent>) =
     withContext(Dispatchers.IO) {
       val manager = alarmManager(context) ?: return@withContext

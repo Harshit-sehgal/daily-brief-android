@@ -107,7 +107,7 @@ object NotionClient {
   // Current data-source API; the old database query endpoint was deprecated in 2025.
   private const val NOTION_VERSION = "2026-03-11"
 
-  private val client =
+  @Volatile internal var client =
     OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)
       .readTimeout(20, TimeUnit.SECONDS)

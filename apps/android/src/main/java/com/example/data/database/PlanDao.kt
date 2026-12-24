@@ -396,4 +396,36 @@ interface PlanDao {
   @Delete suspend fun deletePlanItemSchedule(schedule: PlanItemSchedule)
 
   @Delete suspend fun deleteSavedView(view: SavedView)
+
+  // ---- measurement prototypes ----
+  @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertBlocks(blocks: List<PlanBlock>)
+
+  @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertItems(items: List<PlanItem>)
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertDependencies(items: List<PlanDependency>)
+
+  @Insert(onConflict = OnConflictStrategy.ABORT)
+  suspend fun insertPlanMutations(items: List<PlanMutation>)
+
+  @Query(
+    "SELECT * FROM plan_mutations WHERE boardId IS :boardId " +
+      "ORDER BY createdAt DESC, id DESC LIMIT :limit"
+  )
+  fun protoMutationsSargable(boardId: String?, limit: Int): Flow<List<PlanMutation>>
+
+  @Query(
+    "SELECT id, boardId, mutationType, targetType, '[]' AS targetIdsJson, summary, " +
+      "NULL AS beforeJson, NULL AS afterJson, status, origin, schemaVersion, createdAt, " +
+      "updatedAt, undoneAt, expiresAt FROM plan_mutations WHERE boardId IS :boardId " +
+      "ORDER BY createdAt DESC, id DESC LIMIT :limit"
+  )
+  fun protoMutationsLight(boardId: String?, limit: Int): Flow<List<PlanMutation>>
+
+  @Query(
+    "SELECT plan_item_schedules.* FROM plan_item_schedules " +
+      "INNER JOIN plan_items ON plan_items.id = plan_item_schedules.planItemId " +
+      "WHERE plan_items.boardId = :boardId"
+  )
+  suspend fun protoSchedulesForBoard(boardId: String): List<PlanItemSchedule>
 }

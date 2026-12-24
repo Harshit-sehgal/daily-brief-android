@@ -1491,6 +1491,120 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
       }
     }
 
+  /** Measurement prototype: one read of the board, then in-memory validation per proposal. */
+  suspend fun protoApplyPlanProposals(
+    proposals: List<PlanProposal>,
+    expectedBoardId: String,
+  ): JournaledPlanResult<List<PlanBlock>> =
+    withContext(Dispatchers.IO) {
+      database.withTransaction {
+        require(proposals.isNotEmpty()) { "There is nothing to apply" }
+        val board = requireNotNull(planDao.getBoard(expectedBoardId)) { "That Plan is unavailable" }
+        require(board.archivedAt == null) { "That Plan is unavailable" }
+        val now = System.currentTimeMillis()
+        val ordered = proposals.sortedBy(PlanProposal::startAt)
+
+        val activeItems = planDao.getAllItems(expectedBoardId).filter { it.archivedAt == null }
+        val itemsById = activeItems.associateBy(PlanItem::id)
+        val blocks =
+          planDao.getBlocksForBoard(expectedBoardId).filterTo(mutableListOf()) {
+            it.planItemId in itemsById
+          }
+        val blocksByItem = blocks.groupByTo(mutableMapOf()) { it.planItemId }
+        val dependencies = planDao.getDependenciesForBoard(expectedBoardId)
+        val dependenciesByItem = mutableMapOf<String, MutableList<PlanDependency>>()
+        dependencies.forEach { edge ->
+          dependenciesByItem.getOrPut(edge.predecessorId, ::mutableListOf) += edge
+          dependenciesByItem.getOrPut(edge.successorId, ::mutableListOf) += edge
+        }
+        val scheduleIdByItem =
+          planDao.protoSchedulesForBoard(expectedBoardId).associate {
+            it.planItemId to it.workScheduleId
+          }
+        val calendars = mutableMapOf<String?, PersistedWorkingCalendar>()
+        var events: List<com.example.data.model.BriefingEvent>? = null
+        val created = mutableListOf<PlanBlock>()
+
+        ordered.forEachIndexed { index, proposal ->
+          val item = requireNotNull(itemsById[proposal.itemId]) { "A proposed task is unavailable" }
+          require(!item.locked) { "\"${item.title}\" is locked or gone, so its proposal was not applied" }
+          require(!item.isMilestone) {
+            "Milestones are points in time and cannot carry duration blocks"
+          }
+          val scheduleId = scheduleIdByItem[item.id]
+          val calendar = calendars.getOrPut(scheduleId) { loadWorkingCalendar(scheduleId) }
+          val bufferMs = calendar.spec.bufferMinutes.toLong() * 60_000L
+          val boardEvents =
+            events
+              ?: eventDao
+                .getEventsInRangeSync(
+                  ordered.first().startAt - DAY_FOR_PROTO,
+                  ordered.maxOf(PlanProposal::endAt) + DAY_FOR_PROTO,
+                )
+                .filter { it.kanbanBoard == board.name }
+                .also { events = it }
+          // The first proposal is checked against the whole graph, which is what catches dataset
+          // corruption. Nothing later in this transaction can change that answer except through
+          // the edges of the task being written, so the rest check only their own neighbours.
+          val edges = dependenciesByItem[item.id].orEmpty()
+          val neighbours =
+            edges.flatMapTo(linkedSetOf(item.id)) { listOf(it.predecessorId, it.successorId) }
+          val preview =
+            PlanBlockPreview.evaluate(
+              item = item,
+              blockId = null,
+              proposedStart = proposal.startAt,
+              proposedEnd = proposal.endAt,
+              items = if (index == 0) activeItems else neighbours.mapNotNull(itemsById::get),
+              blocks =
+                if (index == 0) blocks else neighbours.flatMap { blocksByItem[it].orEmpty() },
+              fixedCommitments =
+                boardEvents
+                  .filter {
+                    it.startTime < proposal.endAt + bufferMs && it.endTime > proposal.startAt - bufferMs
+                  }
+                  .map { WorkingInterval(it.startTime, it.endTime) },
+              dependencies = if (index == 0) dependencies else edges,
+              workSchedule = calendar.spec,
+            )
+          require(preview.canCommit) {
+            preview.issues.filter { it.blocking }.joinToString(" ") { it.explanation }
+          }
+          val itemBlocks = blocksByItem.getOrPut(item.id, ::mutableListOf)
+          val block =
+            PlanBlock(
+              id = "block_${UUID.randomUUID()}",
+              planItemId = item.id,
+              startAt = proposal.startAt,
+              endAt = proposal.endAt,
+              position = (itemBlocks.maxOfOrNull(PlanBlock::position) ?: -1) + 1,
+              createdAt = now,
+              updatedAt = now,
+            )
+          itemBlocks += block
+          blocks += block
+          created += block
+        }
+        planDao.insertBlocks(created)
+        val mutationId =
+          insertMutation(
+            boardId = expectedBoardId,
+            mutationType = PlanMutationType.BLOCK_CREATE,
+            targetType =
+              if (created.size == 1) PlanMutationTarget.BLOCK else PlanMutationTarget.BLOCK_GROUP,
+            summary = "Applied a plan",
+            before = null,
+            after =
+              if (created.size == 1) created.single().toMutationState()
+              else PlanBlockGroupState(created.map { it.toMutationState() }),
+            now = now,
+          )
+        JournaledPlanResult(created.toList(), mutationId)
+      }
+    }
+
+  private val DAY_FOR_PROTO = 24 * 3_600_000L
+
   suspend fun deleteBlock(id: String): PlanBlock? = deleteBlockWithUndo(id).value
 
   suspend fun deleteBlockWithUndo(id: String): JournaledPlanResult<PlanBlock?> =
