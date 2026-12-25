@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -42,7 +44,7 @@ import com.example.core.PlanScenarios
 import com.example.core.PortfolioTimeline
 import com.example.core.PortfolioRollupResult
 import com.example.core.TimeFormatter
-import com.example.data.model.PlanBaseline
+import com.example.data.database.PlanBaselineSummary
 import com.example.data.model.PlanItem
 import com.example.ui.theme.MinimumTouchTarget
 import com.example.ui.theme.Radius
@@ -62,13 +64,13 @@ private val DialogBodyMaxHeight = 460.dp
 @Composable
 internal fun BaselinesDialog(
   visible: Boolean,
-  baselines: List<PlanBaseline>,
+  baselines: List<PlanBaselineSummary>,
   name: String,
   formatter: TimeFormatter,
   onNameChange: (String) -> Unit,
   onCapture: () -> Unit,
-  onCompare: (PlanBaseline) -> Unit,
-  onDelete: (PlanBaseline) -> Unit,
+  onCompare: (PlanBaselineSummary) -> Unit,
+  onDelete: (PlanBaselineSummary) -> Unit,
   onDismiss: () -> Unit,
 ) {
   if (!visible) return
@@ -164,10 +166,10 @@ internal fun BaselinesDialog(
  */
 @Composable
 internal fun DeleteBaselineDialog(
-  baseline: PlanBaseline?,
+  baseline: PlanBaselineSummary?,
   formatter: TimeFormatter,
   onDismiss: () -> Unit,
-  onDelete: (PlanBaseline) -> Unit,
+  onDelete: (PlanBaselineSummary) -> Unit,
 ) {
   if (baseline == null) return
   AlertDialog(
@@ -217,26 +219,29 @@ internal fun BaselineComparisonDialog(
   onDismiss: () -> Unit,
 ) {
   if (state == null) return
-  val titles = items.associate { it.id to it.title }
+  val titles = remember(items) { items.associate { it.id to it.title } }
   val comparison = state.comparison
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text(state.name) },
     text = {
-      Column(
+      // One row per task that was ever scheduled, so only the rows on screen are built.
+      LazyColumn(
         verticalArrangement = Arrangement.spacedBy(Space.sm),
         modifier =
-          Modifier.heightIn(max = DialogBodyMaxHeight)
-            .verticalScroll(rememberScrollState())
+          Modifier.fillMaxWidth()
+            .heightIn(max = DialogBodyMaxHeight)
             .testTag("baseline_comparison"),
       ) {
-        Text(
-          "Taken ${formatter.mediumDay(state.capturedAt)}",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(comparison.summary, style = MaterialTheme.typography.bodyMedium)
-        comparison.rows.forEach { row ->
+        item {
+          Text(
+            "Taken ${formatter.mediumDay(state.capturedAt)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        item { Text(comparison.summary, style = MaterialTheme.typography.bodyMedium) }
+        items(comparison.rows) { row ->
           Column {
             Text(
               titles[row.itemId] ?: row.title,

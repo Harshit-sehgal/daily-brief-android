@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -1673,7 +1675,7 @@ private const val ChangeDigestPreviewLimit = 6
  * is worse than none. Apply writes the whole set as one History entry, or nothing.
  */
 @Composable
-private fun AutoPlanDialog(
+internal fun AutoPlanDialog(
   result: com.example.core.AutoPlanResult?,
   items: List<PlanItem>,
   formatter: TimeFormatter,
@@ -1681,18 +1683,19 @@ private fun AutoPlanDialog(
   onDismiss: () -> Unit,
 ) {
   if (result == null) return
-  val titles = items.associate { it.id to it.title }
+  val titles = remember(items) { items.associate { it.id to it.title } }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Plan my week") },
     text = {
-      Column(
+      // A long backlog leaves almost every task "Not planned", one row each: build only the rows
+      // on screen.
+      LazyColumn(
         verticalArrangement = Arrangement.spacedBy(Space.sm),
-        modifier =
-          Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).testTag("auto_plan"),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).testTag("auto_plan"),
       ) {
-        Text(result.explanation, style = MaterialTheme.typography.bodyMedium)
-        result.proposals.forEach { proposal ->
+        item { Text(result.explanation, style = MaterialTheme.typography.bodyMedium) }
+        items(result.proposals) { proposal ->
           Column {
             Text(
               "${titles[proposal.itemId] ?: "Task"} · ${formatter.mediumDay(proposal.startAt)} " +
@@ -1708,13 +1711,15 @@ private fun AutoPlanDialog(
           }
         }
         if (result.unplaced.isNotEmpty()) {
-          Text(
-            "Not planned",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.testTag("auto_plan_unplaced"),
-          )
-          result.unplaced.forEach { unplaced ->
+          item {
+            Text(
+              "Not planned",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.testTag("auto_plan_unplaced"),
+            )
+          }
+          items(result.unplaced) { unplaced ->
             Text(
               "${titles[unplaced.itemId] ?: "Task"} - ${unplaced.reason}",
               style = MaterialTheme.typography.bodySmall,
