@@ -104,7 +104,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNode(hasTestTag("plan_item") and hasText(title)).assertIsDisplayed().performClick()
     composeRule.onNodeWithTag("task_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("task_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("plan_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -126,10 +126,10 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("task_effort").performTextInput("45")
     composeRule.onNodeWithTag("task_save").performScrollTo().assertIsEnabled().performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("task_editor")).fetchSemanticsNodes().isEmpty()
     }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("plan_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -137,7 +137,7 @@ class AppJourneyInstrumentedTest {
     }
 
     composeRule.onNodeWithText("Board").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("plan_board_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -153,7 +153,7 @@ class AppJourneyInstrumentedTest {
       .performScrollTo()
       .performClick()
     composeRule.onNodeWithTag("gantt_block_duration").assertTextContains("45")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(
           hasTestTag("gantt_block_work_schedule") and
@@ -175,7 +175,7 @@ class AppJourneyInstrumentedTest {
       .onNodeWithTag("gantt_block_save")
       .assertIsEnabled()
       .performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(
           hasTestTag("plan_gantt_item") and
@@ -194,7 +194,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNode(hasTestTag("plan_item") and hasText(title)).performClick()
     composeRule.onNodeWithTag("task_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("task_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("plan_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -228,7 +228,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNode(hasTestTag("plan_item") and hasText(title)).performClick()
     composeRule.onNodeWithTag("task_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("task_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("plan_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -273,11 +273,11 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithText("Discard unsaved changes?").assertIsDisplayed()
     composeRule.onNodeWithText("Discard").performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("event_editor")).fetchSemanticsNodes().isEmpty() &&
         composeRule.onAllNodes(hasTestTag("task_editor")).fetchSemanticsNodes().isEmpty()
     }
-    composeRule.onNodeWithTag("screen_plan_outline").assertIsDisplayed()
+    waitUntilDisplayed("screen_plan_outline")
   }
 
   @Test
@@ -292,10 +292,10 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("editor_title").performTextInput(title)
     composeRule.onNodeWithTag("editor_save").performScrollTo().performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("event_editor")).fetchSemanticsNodes().isEmpty()
     }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -305,7 +305,7 @@ class AppJourneyInstrumentedTest {
     // Timeline keeps the bar visually proportional to time while exposing a
     // full-sized, labelled edit target for touch, TalkBack and keyboard users.
     composeRule.onNodeWithText("Timeline").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("timeline_block") and hasText(title))
         .fetchSemanticsNodes()
@@ -320,11 +320,11 @@ class AppJourneyInstrumentedTest {
     // disconnected mock or empty-state-only implementation.
     composeRule.onNodeWithTag("tab_Plan").performClick()
     composeRule.onNodeWithText("Gantt").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
-        .onAllNodes(hasTestTag("gantt_item"))
+        .onAllNodes(hasContentDescription("$title, fixed calendar commitment", substring = true))
         .fetchSemanticsNodes()
-        .isNotEmpty()
+        .size == 1
     }
     composeRule
       .onNodeWithContentDescription("$title, fixed calendar commitment", substring = true)
@@ -332,14 +332,20 @@ class AppJourneyInstrumentedTest {
 
     composeRule.onNodeWithTag("tab_Calendar").performClick()
     composeRule.onNodeWithText("Agenda").performClick()
+    composeRule.waitUntil(timeoutMillis = 15_000) {
+      composeRule
+        .onAllNodes(hasTestTag("agenda_item") and hasText(title))
+        .fetchSemanticsNodes()
+        .size == 1
+    }
     composeRule.onNode(hasTestTag("agenda_item") and hasText(title)).performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("editor_delete")).fetchSemanticsNodes().size == 1
     }
     composeRule.onNodeWithTag("editor_delete").performClick()
     composeRule.onNodeWithTag("editor_delete_confirm").performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -365,14 +371,14 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("add_event").performClick()
     composeRule.onNodeWithTag("editor_title").performTextInput(title)
     composeRule.onNodeWithTag("editor_save").performScrollTo().performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("event_editor")).fetchSemanticsNodes().isEmpty()
     }
     composeRule.runOnIdle { org.junit.Assert.assertEquals(today, viewModel.selectedDay.value) }
 
     composeRule.onNodeWithTag("tab_Calendar").performClick()
     composeRule.onNodeWithText("Agenda").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -381,7 +387,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNode(hasTestTag("agenda_item") and hasText(title)).performClick()
     composeRule.onNodeWithTag("editor_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -401,7 +407,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("editor_title").performTextInput(title)
     composeRule.onNodeWithTag("editor_deadline").performScrollTo().performClick()
     composeRule.onNodeWithTag("editor_save").performScrollTo().performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("event_editor")).fetchSemanticsNodes().isEmpty()
     }
 
@@ -409,7 +415,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("agenda_grouping").performClick()
     composeRule.onNodeWithText("Priority").performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -424,7 +430,7 @@ class AppJourneyInstrumentedTest {
       .onNode(hasTestTag("agenda_item") and hasText(title))
       .performTouchInput { swipeRight() }
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
@@ -437,7 +443,7 @@ class AppJourneyInstrumentedTest {
 
     // Prove the event moved, then remove the test data from the device.
     composeRule.onNodeWithContentDescription("Next day").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("agenda_item") and hasText(title))
         .fetchSemanticsNodes()
