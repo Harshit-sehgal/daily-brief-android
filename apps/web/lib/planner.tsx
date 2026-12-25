@@ -27,6 +27,7 @@ import { addDays, startOfDay, weekStart } from "./format";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
 import type { Jot } from "./jot";
+import { calendarDue } from "./calendar-due";
 import type {
   BaselineComparison,
   BaselineSnapshot,
@@ -86,7 +87,6 @@ export type Action =
  *  the highlighter marks what matters, the eraser rubs a line out. */
 export type Tool = "pen" | "pencil" | "highlighter" | "eraser";
 
-const SYNC_EVERY_MS = 10 * 60_000;
 const DRIVE_SETTLE_MS = 12_000;
 
 /** Where the proposal on the desk came from: a whole-week or whole-day plan, or one
@@ -326,16 +326,21 @@ function usePlannerState() {
   // returned to and the last fetch is more than ten minutes old. Nobody presses Sync.
   const calendarConnected = connections?.calendar.connected ?? false;
   const lastSyncAt = connections?.calendar.lastSyncAt ?? null;
+  const askedAt = useRef<number | null>(null);
   useEffect(() => {
     if (status !== "signed-in" || !calendarConnected) return;
     let running = false;
     const maybe = async () => {
       if (running || document.visibilityState !== "visible" || !navigator.onLine) return;
-      if (lastSyncAt !== null && Date.now() - lastSyncAt < SYNC_EVERY_MS) return;
+      if (!calendarDue(Date.now(), lastSyncAt, askedAt.current)) return;
       running = true;
+      askedAt.current = Date.now();
       setSyncing(true);
       try {
-        await client.reconcile();
+        await client.reconcile().catch((e) => {
+          askedAt.current = null; // a missed sync may be tried again on the next visit
+          throw e;
+        });
         await refresh();
       } catch {
         /* a missed background sync is retried on the next visit; it is not the reader's problem */
