@@ -421,11 +421,17 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("agenda_grouping").performClick()
     composeRule.onNodeWithText("Priority").performClick()
 
-    composeRule.waitUntil(timeoutMillis = 15_000) {
-      composeRule
-        .onAllNodes(hasTestTag("agenda_item") and hasText(title))
-        .fetchSemanticsNodes()
-        .size == 1
+    try {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
+        composeRule
+          .onAllNodes(hasTestTag("agenda_item") and hasText(title))
+          .fetchSemanticsNodes()
+          .size == 1
+      }
+      android.util.Log.i("DEFER", "OK|$title")
+    } catch (e: Throwable) {
+      dumpDefer(viewModel, title)
+      throw e
     }
     val selectedBeforeMove = viewModel.selectedDay.value
     org.junit.Assert.assertEquals(
@@ -461,6 +467,68 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("agenda_grouping").performClick()
     composeRule.onNodeWithText("Time").performClick()
     composeRule.onNodeWithContentDescription("Previous day").performClick()
+  }
+
+  /** Measurement only: is the row stored, is the flow stale, or is the screen elsewhere? */
+  private fun dumpDefer(viewModel: BriefingViewModel, title: String) {
+    fun say(text: String) = text.chunked(3_000).forEach { android.util.Log.i("DEFER", it) }
+    val database = com.example.data.database.AppDatabase.getDatabase(composeRule.activity)
+    val dao = database.eventDao()
+    fun state(at: String) {
+      val day = viewModel.selectedDay.value
+      val bounds = ScheduleAnalysis.dayBounds(day)
+      val stored =
+        kotlinx.coroutines.runBlocking { dao.getEventsInRangeSync(bounds.first, bounds.last + 1) }
+      say(
+        "STATE|$at|now=${System.currentTimeMillis()}|day=$day|view=${viewModel.calendarView.value}" +
+          "|grouping=${viewModel.agendaGrouping.value}" +
+          "|flowHas=${viewModel.selectedDayEvents.value.any { it.title == title }}" +
+          "|flowSize=${viewModel.selectedDayEvents.value.size}" +
+          "|flowSubscribed=${(viewModel.selectedDayEvents as? kotlinx.coroutines.flow.MutableStateFlow<*>)?.subscriptionCount?.value}" +
+          "|dbHas=${stored.any { it.title == title }}|dbSize=${stored.size}" +
+          "|today=${viewModel.collapsedSections.value}|sections=${viewModel.todaySections.value}" +
+          "|onScreen=${composeRule.onAllNodes(hasTestTag("agenda_item")).fetchSemanticsNodes().size}"
+      )
+    }
+    runCatching {
+      state("failed")
+      composeRule.activity.getDatabasePath("daily_brief_database").let { file ->
+        android.database.sqlite.SQLiteDatabase
+          .openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+          .use { db ->
+            db.rawQuery("SELECT id, title, startTime, endTime, isAllDay FROM events WHERE title LIKE 'Defer%'", null)
+              .use { c ->
+                while (c.moveToNext()) say("ROW|" + (0 until c.columnCount).joinToString("|") { c.getString(it) ?: "null" })
+              }
+          }
+    }.onFailure { say("ROWERR|$it") }
+    }.onFailure { say("STATEERR|$it") }
+    runCatching {
+      composeRule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().forEach { root ->
+        fun walk(node: androidx.compose.ui.semantics.SemanticsNode, depth: Int) {
+          say("TREE|" + " ".repeat(depth) + node.boundsInRoot + " " +
+            node.config.joinToString(";") { "${it.key.name}=${it.value.toString().take(80)}" }.take(400))
+          node.children.forEach { walk(it, depth + 1) }
+        }
+        walk(root, 0)
+      }
+    }.onFailure { say("TREEERR|$it") }
+    // Any later write to the table makes Room look again. If that brings the row back, the first
+    // notice was lost.
+    runCatching {
+      Thread.sleep(5_000)
+      state("5 s later")
+      kotlinx.coroutines.runBlocking { dao.deleteEventById("no-such-event") }
+      Thread.sleep(3_000)
+      state("after an empty delete")
+      val row = kotlinx.coroutines.runBlocking {
+        val bounds = ScheduleAnalysis.dayBounds(viewModel.selectedDay.value)
+        dao.getEventsInRangeSync(bounds.first, bounds.last + 1).firstOrNull()
+      }
+      if (row != null) kotlinx.coroutines.runBlocking { dao.insertEvents(listOf(row)) }
+      Thread.sleep(3_000)
+      state("after rewriting a row")
+    }.onFailure { say("LATERERR|$it") }
   }
 
   /**
