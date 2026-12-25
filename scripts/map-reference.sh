@@ -25,7 +25,7 @@ one() { # label size density font tasks page rtl parts
   grep -E '^OK' /tmp/out.txt || { echo "RUN FAILED $1"; grep -m6 -E 'Error|Exception|shortMsg|crash' /tmp/out.txt | cut -c1-400; adb logcat -d | grep -A12 'FATAL EXCEPTION' | head -30 | cut -c1-250; }
 }
 ALL=geometry,pixels,gestures,keyboard,reader
-dump() { adb shell uiautomator dump /sdcard/d.xml >/dev/null 2>&1; adb shell cat /sdcard/d.xml | tr '>' '>\n'; }
+dump() { adb shell uiautomator dump /sdcard/d.xml >/dev/null 2>&1; adb shell cat /sdcard/d.xml | sed 's/>/>\n/g'; }
 names() { dump | grep -oE 'text="Ref [0-9]{4}[^"]*"' | sort -u | head -40 | tr '\n' ' '; }
 tapText() { # finds a node by text and taps its middle
   local b; b=$(dump | grep -E "(text|content-desc)=\"$1" | head -1 | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' | tr '[],' '   ')
