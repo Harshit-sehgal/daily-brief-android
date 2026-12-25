@@ -89,6 +89,7 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.auth.authenticate
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.addJsonObject
@@ -98,6 +99,7 @@ import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import io.ktor.server.request.httpMethod
@@ -112,6 +114,8 @@ fun Application.routes(config: Config) {
   val csrfTokens = CsrfTokens(config.sessionSecret)
   val oauthState = OAuthState(config.sessionSecret)
   val cache = PlanCache()
+  // The second of two applies of one run must find it applied, however close together they land.
+  val applyTurns = Turns()
 
   fun AuthenticationContext.rejectSession() {
     challenge("session", AuthenticationFailedCause.InvalidCredentials) { challenge, call ->
@@ -1000,47 +1004,52 @@ fun Application.routes(config: Config) {
         post("/plan/{runId}/apply") {
           val session = sessions.require(call)
           val runId = call.parameters["runId"] ?: error("runId required")
-          val proposals = PlanStore.proposalsFor(session.workspaceId, runId)
-          if (proposals.isEmpty()) {
-            call.respond(HttpStatusCode.NotFound, mapOf("error" to "no proposals for this run"))
-            return@post
-          }
-          val now = System.currentTimeMillis()
-          val projectProposals = proposals.map { Journal.ProjectProposal(it.projectId, it.proposal) }
-          val replacementBlocks = PlanStore.replacementBlocksFor(session.workspaceId, runId)
-          val applied =
-            if (replacementBlocks.isEmpty()) {
-              Journal.applyProposals(session.workspaceId, projectProposals, now)
-            } else {
-              Journal.replaceProposals(session.workspaceId, replacementBlocks, projectProposals, now)
-                ?: run {
-                  call.respond(HttpStatusCode.Conflict, mapOf("error" to "the schedule changed; replan before applying"))
-                  return@post
-                }
+          val (blocks, entryId) = applyTurns.of(runId).withLock {
+            val proposals = PlanStore.proposalsFor(session.workspaceId, runId)
+            if (proposals.isEmpty()) {
+              call.respond(HttpStatusCode.NotFound, mapOf("error" to "no proposals for this run"))
+              return@post
             }
-          val (blocks, entryId) = applied
-          PlanStore.markRun(session.workspaceId, runId, "accepted")
-          // Fire-and-forget: a committed plan is the one moment worth a phone's attention.
-          // The delivery is bounded by the provider's timeouts and wrapped so a push outage
-          // can never fail an apply that already committed.
-          runCatching {
-            val tokens =
-              Db.dataSource.connection.use { conn ->
-                conn.query("SELECT token FROM push_tokens WHERE workspace_id = ?", listOf(session.workspaceId)) {
-                  it.getString(1)
-                }
+            val now = System.currentTimeMillis()
+            val projectProposals = proposals.map { Journal.ProjectProposal(it.projectId, it.proposal) }
+            val replacementBlocks = PlanStore.replacementBlocksFor(session.workspaceId, runId)
+            val written =
+              if (replacementBlocks.isEmpty()) {
+                Journal.applyProposals(session.workspaceId, projectProposals, now)
+              } else {
+                Journal.replaceProposals(session.workspaceId, replacementBlocks, projectProposals, now)
+                  ?: run {
+                    call.respond(HttpStatusCode.Conflict, mapOf("error" to "the schedule changed; replan before applying"))
+                    return@post
+                  }
               }
-            tokens.forEach { token ->
-              pushProvider.send(
-                token,
-                PushPayload(
-                  title = "Your plan was applied",
-                  body = if (blocks.size == 1) "1 block applied to your week" else "${blocks.size} blocks applied to your week",
-                  data = mapOf("type" to "plan-applied", "entryId" to entryId),
-                ),
-              )
-            }
+            PlanStore.markRun(session.workspaceId, runId, "accepted")
+            written
           }
+          // Fire-and-forget: a committed plan is the one moment worth a phone's attention.
+          // The plan is already saved, so the reader is not kept waiting while each phone is
+          // told, and a push outage can never fail or slow an apply that already committed.
+          val delivery =
+            call.application.afterwards {
+              val tokens =
+                Db.dataSource.connection.use { conn ->
+                  conn.query("SELECT token FROM push_tokens WHERE workspace_id = ?", listOf(session.workspaceId)) {
+                    it.getString(1)
+                  }
+                }
+              tokens.forEach { token ->
+                pushProvider.send(
+                  token,
+                  PushPayload(
+                    title = "Your plan was applied",
+                    body = if (blocks.size == 1) "1 block applied to your week" else "${blocks.size} blocks applied to your week",
+                    data = mapOf("type" to "plan-applied", "entryId" to entryId),
+                  ),
+                )
+              }
+            }
+          // The journey reads the deliveries back straight after the apply.
+          if (config.fixtureProvider) delivery.join()
           call.respond(ApplyResponse(blocks.size, entryId))
         }
 
@@ -1537,7 +1546,8 @@ private data class StoredPlanRequest(
  */
 class PlanCache {
   private val json = Json { encodeDefaults = true }
-  private val map = mutableMapOf<String, PlanningResult>()
+  // Requests plan side by side, and a plain map can lose entries or loop when they do.
+  private val map = ConcurrentHashMap<String, PlanningResult>()
   private val rng = SecureRandom()
 
   fun planAndStore(request: PlanningRequest, workspaceId: String, replaceExisting: Boolean = false): Pair<String, PlanningResult> {
