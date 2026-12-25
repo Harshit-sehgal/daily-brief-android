@@ -282,6 +282,24 @@ try {
   assert.equal(await shared.getByRole("dialog", { name: "Jot down" }).getByRole("textbox").inputValue(), "Read the brief");
   await shared.context().close();
 
+  // ── a device whose clock is an hour ahead reads the calendar once, not for ever ──
+  const ahead = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await ahead.addInitScript(() => {
+    localStorage.setItem("dailybrief.workspaceId", "w1");
+    const now = Date.now;
+    Date.now = () => now() + 3_600_000;
+  });
+  const early = await ahead.newPage();
+  let calendarReads = 0;
+  early.on("request", (r) => {
+    if (r.method() === "POST" && r.url().endsWith("/v1/reconcile")) calendarReads += 1;
+  });
+  await early.goto(base + "/", { waitUntil: "load" });
+  await early.locator("#inbox li").first().waitFor();
+  await early.waitForTimeout(2_000);
+  assert.equal(calendarReads, 1, "one calendar read on opening");
+  await ahead.close();
+
   // ── signed out: the cover, and the pages anyone may read ───────────────
   const cover = await open({ viewport: { width: 1280, height: 800 } }, "/", false);
   await cover.getByRole("button", { name: "Start the journey" }).waitFor();

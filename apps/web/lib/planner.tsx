@@ -25,6 +25,7 @@ import { ApiError, client, leaveForGoogle, savedSession, saveSession } from "./a
 import { forgetDevice, loadOutbox, loadSnapshot, saveOutbox, saveSnapshot, type Snapshot } from "./offline";
 import { EVERY_PAGE, pageKeeper, settleTask, writeOn, type PageName, type Pages } from "./pages";
 import { addDays, startOfDay, weekStart } from "./format";
+import { calendarDue } from "./calendar-due";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
 import type { Jot } from "./jot";
@@ -360,13 +361,15 @@ function usePlannerState() {
   // returned to and the last fetch is more than ten minutes old. Nobody presses Sync.
   const calendarConnected = connections?.calendar.connected ?? false;
   const lastSyncAt = connections?.calendar.lastSyncAt ?? null;
+  const askedAt = useRef<number | null>(null);
   useEffect(() => {
     if (status !== "signed-in" || !calendarConnected) return;
     let running = false;
     const maybe = async () => {
       if (running || document.visibilityState !== "visible" || !navigator.onLine) return;
-      if (lastSyncAt !== null && Date.now() - lastSyncAt < SYNC_EVERY_MS) return;
+      if (!calendarDue(SYNC_EVERY_MS, Date.now(), lastSyncAt, askedAt.current)) return;
       running = true;
+      askedAt.current = Date.now();
       setSyncing(true);
       try {
         pages.doubt();
@@ -374,6 +377,7 @@ function usePlannerState() {
         await refresh();
       } catch {
         /* a missed background sync is retried on the next visit; it is not the reader's problem */
+        askedAt.current = null;
       } finally {
         running = false;
         setSyncing(false);
