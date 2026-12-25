@@ -205,10 +205,14 @@ for anything new. Date arithmetic especially: it is where midnight, DST and
   suspends — laying down a horizon is a ledger read, several binder calls per event and
   a ledger write.
 - **What is armed is remembered in memory, never on disk.** An event edit re-arms only the
-  reminders `EventReminderPolicy` says changed. Android drops alarms exactly when it ends the
-  process (reboot, force-stop, update), so a saved "armed" claim would outlive its alarm and the
-  reminder would be missed. The saved ledger only lists ids to cancel. Every receiver path passes
-  `rebuild = true`; anything new the notification shows belongs in `ReminderSpec`.
+  reminders `EventReminderPolicy` says changed; `ArmedReminders` owns the memory and has no Android
+  in it, so `ArmedRemindersTest` can hold it to a full rebuild through random edits, faults and
+  clock changes. A saved "armed" claim would outlive its alarm (a reboot or force-stop drops both
+  the alarm and the process) and the reminder would be missed, so the saved ledger only lists ids to
+  cancel. Every path that repairs alarms calls `beginReminderRepair` before anything that can fail
+  and passes `rebuild = true`. Events and settings are read inside the scheduler's lock, or a slow
+  caller could put back what a newer edit changed. Anything new the notification shows belongs in
+  `ReminderSpec`.
 - **Room schema changes need a migration**, not a wipe: saved integrations, keys
   and boards have to survive. Bump the version, add a `Migration`, and let the
   exported schema in `apps/android/schemas/` update.
