@@ -6,13 +6,19 @@ vi.stubGlobal("window", {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
     removeItem: (key: string) => values.delete(key),
+    key: (i: number) => [...values.keys()][i] ?? null,
+    get length() {
+      return values.size;
+    },
   },
 });
 vi.mock("react-native", () => ({ Platform: { OS: "web" } }));
 vi.mock("expo-secure-store", () => ({}));
 vi.mock("expo-file-system", () => ({ Directory: class {}, File: class {}, Paths: { document: {} } }));
 
-const { client, OfflineError } = await import("./api");
+const { ApiError, client, clearSession, mayHaveLanded, OfflineError, saveSession, UnconfirmedError } = await import(
+  "./api"
+);
 const { savedThenFresh } = await import("./saved-first");
 
 const NOW = Date.UTC(2026, 11, 25, 9);
@@ -50,12 +56,34 @@ describe("reads on a poor connection", () => {
     await read;
   });
 
-  it("never gives up on a write, which may already have landed", async () => {
-    vi.stubGlobal("fetch", vi.fn(silent));
+  it("gives a write a minute, then says the outcome is unknown and never sends it again", async () => {
+    const fetch = vi.fn(silent);
+    vi.stubGlobal("fetch", fetch);
     const settled = vi.fn();
     client.apply("run-1").then(settled, settled);
-    await vi.advanceTimersByTimeAsync(600_000);
+    await vi.advanceTimersByTimeAsync(59_000);
     expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(settled).toHaveBeenCalledWith(expect.any(UnconfirmedError));
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a large write the time its upload needs", async () => {
+    vi.stubGlobal("fetch", vi.fn(silent));
+    const settled = vi.fn();
+    const items = Array.from({ length: 1000 }, (_, i) => ({ id: `t${i}`, title: "x".repeat(450) }));
+    client.plan({ items } as never).then(settled, settled);
+    await vi.advanceTimersByTimeAsync(100_000); // 470 kB at slow 3G is up in about 10 s
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(settled).toHaveBeenCalledWith(expect.any(UnconfirmedError));
+  });
+
+  it("knows a refusal from a silence", () => {
+    expect(mayHaveLanded(new ApiError("no such project", 404))).toBe(false);
+    expect(mayHaveLanded(new ApiError("bad gateway", 502))).toBe(true);
+    expect(mayHaveLanded(new OfflineError())).toBe(true);
+    expect(mayHaveLanded(new UnconfirmedError())).toBe(true);
   });
 
   it("shows the kept day before the server answers, and the answer after it", async () => {
@@ -93,5 +121,32 @@ describe("reads on a poor connection", () => {
     );
     await expect(failed).rejects.toThrow("server said no");
     expect(show).not.toHaveBeenCalled();
+  });
+
+  it("does not keep an answer under an account that replaced the one who asked", async () => {
+    let answer: (r: unknown) => void = () => undefined;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => (answer = resolve))));
+    const read = expect(client.todayCached()).rejects.toThrow("account changed");
+    await vi.advanceTimersByTimeAsync(0);
+    await clearSession();
+    await saveSession({ token: "t2", workspaceId: "w2" });
+    answer({ ok: true, json: async () => day("2026-12-25") });
+    await read;
+    expect([...values.keys()].filter((k) => k.includes("cache"))).toEqual([]);
+  });
+
+  it("deletes every saved page at sign-out and nothing else", async () => {
+    keep("today-w", day("2026-12-25"));
+    keep("board-w-home", {});
+    values.set("another.setting", "stays");
+    await clearSession();
+    expect([...values.keys()]).toEqual(["another.setting"]);
+  });
+
+  it("treats a kept page of the wrong shape as no page, online and off", async () => {
+    keep("today-w", { date: "2026-12-25" });
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new Error("offline"))));
+    await expect(client.todaySaved()).resolves.toBeNull();
+    await expect(client.todayCached()).rejects.toBeInstanceOf(OfflineError);
   });
 });

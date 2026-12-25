@@ -33,7 +33,14 @@ export function removeReplaceableBlocks(
 
 /** The board with a task the server has just accepted, for the moment before it is read
  *  again. A board for another project, or one that already has the task, is left alone. */
+export function withTask(board: Board, projectId: string, task: Task): Board;
+export function withTask(board: Board | null, projectId: string, task: Task): Board | null;
 export function withTask(board: Board | null, projectId: string, task: Task): Board | null {
   if (!board || board.project.id !== projectId || board.tasks.some((t) => t.id === task.id)) return board;
   return { ...board, tasks: [...board.tasks, task] };
+}
+
+/** The same for the workspace's own task set, which planning reads. */
+export function withTaskInList(tasks: Task[], task: Task): Task[] {
+  return tasks.some((t) => t.id === task.id) ? tasks : [...tasks, task];
 }

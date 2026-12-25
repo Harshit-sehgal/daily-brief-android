@@ -6,6 +6,7 @@ import { Radius, Space } from "@/constants/palette";
 
 import { C } from "@/constants/theme";
 import { hm, ui } from "@/constants/ui";
+import { useSessionVersion } from "@/hooks/use-session-version";
 import { client, savedSession } from "@/lib/api";
 import { savedThenFresh } from "@/lib/saved-first";
 import type { ExternalEvent, SummaryResponse, TodayBlock, TodayResponse } from "@/lib/types";
@@ -80,7 +81,13 @@ type DayRow = {
   isDeadline: boolean;
 };
 
+/** Keyed by the session: the tab stays mounted through a sign-out, and the next account must not
+ *  open on this one's day. */
 export default function TodayScreen() {
+  return <Today key={useSessionVersion()} />;
+}
+
+function Today() {
   const router = useRouter();
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
@@ -89,8 +96,13 @@ export default function TodayScreen() {
   const [stale, setStale] = useState(false);
   const [updating, setUpdating] = useState(false);
   const opened = useRef(false);
+  const latest = useRef(0);
 
   const refresh = useCallback(async () => {
+    // Coming back to the tab starts a second read beside a slow first one. Only the last one
+    // started may say whether the page is updating, offline or in error.
+    const turn = ++latest.current;
+    const isLatest = () => turn === latest.current;
     try {
       if (!(await savedSession())) {
         router.replace("/");
@@ -98,6 +110,8 @@ export default function TodayScreen() {
       }
       setError(null);
       setUpdating(true);
+      // Cleared here and not with the answer, which may arrive after a brief written meanwhile.
+      setSummary(null);
       // Only the first open shows the kept day; after that the screen already has one.
       const cached = await savedThenFresh(
         () => (opened.current ? Promise.resolve(null) : client.todaySaved()),
@@ -106,12 +120,11 @@ export default function TodayScreen() {
       );
       opened.current = true;
       setToday(cached.data);
-      setStale(cached.stale);
-      setSummary(null);
+      if (isLatest()) setStale(cached.stale);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load failed");
+      if (isLatest()) setError(e instanceof Error ? e.message : "load failed");
     } finally {
-      setUpdating(false);
+      if (isLatest()) setUpdating(false);
     }
   }, [router]);
 
