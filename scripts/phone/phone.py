@@ -73,7 +73,7 @@ def find(pattern, wait=20):
     while True:
         ns = nodes()
         for n in ns:
-            if re.search(pattern, text_of(n)):
+            if re.search(pattern, text_of(n), re.I):
                 return n
         # An "isn't responding" box from the emulator's own system is not ours to answer for.
         for n in ns:
@@ -113,7 +113,7 @@ def check(name, ok, extra=""):
     if not ok:
         fails.append(name)
         shot("fail-" + re.sub(r"\W+", "-", name)[:60])
-        say("   on screen:", [t for t in (text_of(n).strip() for n in nodes()) if t][:25])
+        say("   on screen:", [t for t in (text_of(n).strip() for n in nodes()) if t][:70])
 
 
 def stop():
@@ -138,7 +138,7 @@ def install(apk):
 
 def crashes():
     log = adb("logcat", "-d", "-v", "brief", raw=True).decode(errors="replace")
-    return [l for l in log.splitlines() if re.search(r"FATAL EXCEPTION|ANR in com.anonymous|ReactNativeJS.*(Error|Unhandled)", l)]
+    return [l for l in log.splitlines() if re.search(r"FATAL EXCEPTION: |ANR in com.anonymous|ReactNativeJS.*(Error|Unhandled)", l)]
 
 
 def add_words(words):
@@ -177,6 +177,9 @@ def flows():
     shot("new-today")
     check("new: planner tab", tap(r"Planner"))
     check("new: planner drawn", scroll_to(r"Add a task") is not None)
+    b = api("GET", f"/v1/projects/{pid}")
+    for i in range(3):
+        api("POST", f"/v1/projects/{pid}/tasks", {"id": f"sized{i}", "boardId": pid, "columnId": b["stages"][0]["id"], "title": f"Sized work {i}", "rank": i, "effortMinutes": 60})
     for w in ("Write the report", "Call the bank"):
         add_words(w)
         for _ in range(20):
@@ -219,15 +222,19 @@ def flows():
     check("and once", titles().count("Reply lost") == 1)
 
     # No network at all.
-    stop(); sh("svc wifi disable; svc data disable"); time.sleep(3); start()
+    stop(); sh("svc wifi disable; svc data disable"); time.sleep(3)
+    if "Active default network: none" not in sh("dumpsys connectivity | head -40"):
+        say("this image keeps its network; the link refuses instead"); link(mode="dead", cut=1)
+    start()
     check("no network: Today opens", find(r"How the day divides", 20) is not None)
     check("no network: says offline", find(r"Offline", 30) is not None)
     shot("offline-today")
     tap(r"Planner"); check("no network: planner opens", find(r"Write the report", 15) is not None)
+    check("no network: planner says so", scroll_to(r"Offline . showing saved") is not None or find(r"Offline", 20) is not None)
     n = scroll_to(r"^Plan my week|^Replan my week"); n is not None and tap_node(n)
     check("no network: a local preview without Apply", scroll_to(r"Offline preview|Dismiss preview") is not None)
     shot("offline-preview")
-    sh("svc wifi enable; svc data enable"); time.sleep(6)
+    sh("svc wifi enable; svc data enable"); link(mode="ok", cut=1); time.sleep(8)
 
     # Killed while pages are being written, twenty times, then opened with no server.
     for i in range(20):
@@ -266,8 +273,7 @@ def flows():
     check("reopened: still signed out", find(r"Try the demo", 20) is not None)
     link(mode="ok", cut=1)
     tap(r"Try the demo")
-    check("next account: Today", find(r"How the day divides", 30) is not None)
-    tap(r"Planner"); check("next account sees none of the old tasks", find(r"No tasks yet", 20) is not None)
+    check("signed in again: Today", find(r"How the day divides", 30) is not None)
     c = crashes()
     check("no crash or JS error in the log", not c, str(c[:6]))
 

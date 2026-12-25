@@ -3,6 +3,7 @@
 import http from "node:http";
 const [listen, target] = process.argv.slice(2).map(Number);
 const link = { rtt: 0, kbps: 0, mode: "ok" };
+const sockets = new Set();
 let token = null, seen = 0;
 let last = Promise.resolve(); // one pipe: answers share the bandwidth
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -11,7 +12,7 @@ const srv = http.createServer((q, s) => {
     for (const [k, v] of new URL(q.url, "http://x").searchParams) link[k] = k === "mode" ? v : Number(v);
     const out = JSON.stringify({ ...link, token, seen });
     s.end(out);
-    if (q.url.includes("cut=1")) setTimeout(() => srv.closeAllConnections(), 50);
+    if (q.url.includes("cut=1")) for (const other of sockets) if (other !== q.socket) other.destroy();
     return;
   }
   seen += 1;
@@ -40,5 +41,6 @@ const srv = http.createServer((q, s) => {
     u.end(Buffer.concat(body));
   });
 });
+srv.on("connection", (c) => { sockets.add(c); c.on("close", () => sockets.delete(c)); });
 srv.keepAliveTimeout = 60_000;
 srv.listen(listen, "0.0.0.0");
