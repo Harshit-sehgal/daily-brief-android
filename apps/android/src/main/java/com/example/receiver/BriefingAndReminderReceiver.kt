@@ -302,6 +302,7 @@ class BriefingAndReminderReceiver : BroadcastReceiver() {
     refreshEventReminders(context, repository, refreshCalendar = true)
   }
 
+  /** Always a rebuild: this is the path that repairs alarms Android dropped. */
   private suspend fun refreshEventReminders(
     context: Context,
     repository: BriefingRepository = BriefingRepository(context),
@@ -324,6 +325,7 @@ class BriefingAndReminderReceiver : BroadcastReceiver() {
         events = upcoming,
         leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
         enabled = true,
+        rebuild = true,
       )
     } else {
       AlarmScheduler.replaceEventReminders(
@@ -332,6 +334,7 @@ class BriefingAndReminderReceiver : BroadcastReceiver() {
         events = emptyList(),
         leadMinutes = 30,
         enabled = false,
+        rebuild = true,
       )
     }
   }

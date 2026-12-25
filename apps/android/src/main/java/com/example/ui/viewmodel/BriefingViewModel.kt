@@ -2731,7 +2731,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             return@withLock
           }
           try {
-            rescheduleReminderFor(expectedStored)
+            refreshAllReminders()
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -2849,7 +2849,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
           reportWriteBack(repository.saveEventAndWriteBack(event), verb = "Saved")
           try {
-            rescheduleReminderFor(event)
+            refreshAllReminders()
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -2942,7 +2942,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           return@withLock
         }
         try {
-          rescheduleReminderFor(event)
+          refreshAllReminders()
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -3316,14 +3316,10 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   // ---- Reminders ----------------------------------------------------------
 
-  private suspend fun rescheduleReminderFor(event: BriefingEvent) {
-    AlarmScheduler.cancelEventReminder(appContext, event.id)
-    // Rebuild the complete reminder set. replaceEventReminders intentionally
-    // clears its durable ledger first, so passing only the edited event here
-    // would silently cancel every other upcoming reminder.
-    refreshAllReminders()
-  }
-
+  /**
+   * Always hands over the complete set, even after one edit: replaceEventReminders cancels whatever
+   * is missing from its list and leaves the unchanged ones alone.
+   */
   private suspend fun refreshAllReminders(forceEnabled: Boolean? = null) {
     val now = System.currentTimeMillis()
     val upcoming =
@@ -3338,6 +3334,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       events = upcoming,
       leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
       enabled = enabled,
+      rebuild = false,
     )
   }
 
