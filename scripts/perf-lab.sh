@@ -4,9 +4,11 @@ set -uo pipefail
 apks=$1
 n=$2
 pkg=com.aistudio.dailybrief.jxhvqy
-adb install -r -t "$(find "$apks" -name '*.apk' ! -name '*androidTest*' | head -1)"
-adb install -r -t "$(find "$apks" -name '*androidTest*.apk' | head -1)"
-adb shell cmd package compile -m speed -f "$pkg"
+install() {
+  adb install -r -t "$apks/$1/app.apk"
+  adb install -r -t "$apks/$1/app-androidTest.apk"
+  adb shell cmd package compile -m speed -f "$pkg"
+}
 adb shell settings put global hide_error_dialogs 1
 adb shell svc power stayon true
 adb shell input keyevent 82
@@ -26,6 +28,9 @@ cell() {
   fi
 }
 
-for variant in base flow; do cell outline $variant 10; cell board $variant 10; done
-for variant in base flow both; do cell planner $variant 10; done
-for variant in base flow both; do cell map $variant 10; done
+# base is main's own source, final is the pull request's. Twice, in mirrored order, so neither
+# always runs on the warmer emulator.
+for variant in base final final base; do
+  install $variant
+  for screen in planner outline map; do cell $screen $variant 10; done
+done

@@ -28,7 +28,6 @@ import com.example.data.model.PlanPriority
 import com.example.data.prefs.SettingKeys
 import com.example.data.repository.BriefingRepository
 import com.example.data.repository.PlanRepository
-import com.example.perf.PerfLab
 import com.example.ui.viewmodel.BriefingViewModel
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.runBlocking
@@ -76,7 +75,6 @@ class PerfBenchTest {
     val busyMs: Double,
     val longestMs: Double,
     val frames: List<Double>,
-    val engine: List<PerfLab.Sample>,
   )
 
   private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -98,8 +96,6 @@ class PerfBenchTest {
 
   @Test
   fun measure() {
-    PerfLab.flowFix = variant == "flow" || variant == "both"
-    PerfLab.lazyMap = variant == "lazy" || variant == "both"
     val reps = args.getString("reps", "10").toInt()
     runBlocking {
       PlanRepository(context).ensureCatalog()
@@ -137,34 +133,15 @@ class PerfBenchTest {
         scroll()
       }
       "map" -> {
-        val opens = mutableListOf<Result>()
-        for (i in 0 until reps) {
-          val result = act { viewModel.setPlanView("Gantt") }
-          opens += result
-          if (opens.size == 1) report("open_first", opens.toList())
-          if (opens.size >= 3 && result.settledMs > 6_000) break
-          if (i < reps - 1) act { viewModel.setPlanView("Outline") }
-        }
-        report("open", opens)
-        if (viewModel.planView.value != "Gantt") act { viewModel.setPlanView("Gantt") }
-        memory()
-        ticks(if (opens.last().settledMs > 6_000) 3 else reps)
-        scroll()
-        // The map refreshes "now" every thirty seconds; this is what doing nothing costs.
-        if (n == 1000) {
-          tape.clear()
-          PerfLab.samples.clear()
-          val t0 = System.nanoTime()
-          SystemClock.sleep(31_000)
-          report("idle31s", listOf(settle(t0, minimumMs = 0)))
-        }
+        report("open", listOf(act { viewModel.setPlanView("Gantt") }))
+        ticks(reps)
       }
       "planner" -> {
         var proposed = -1
         report(
           "propose",
           (0 until reps.coerceAtMost(10)).map {
-            act { viewModel.proposePlan(days = 14) }
+            act({ viewModel.autoPlan.value != null }) { viewModel.proposePlan(days = 14) }
               .also {
                 proposed = viewModel.autoPlan.value?.proposals?.size ?: -1
                 act { viewModel.dismissPlanProposal() }
@@ -175,7 +152,9 @@ class PerfBenchTest {
         report(
           "compare",
           (0 until reps.coerceAtMost(10)).map {
-            act { viewModel.comparePlanScenarios(days = 14) }
+            act({ viewModel.planScenarios.value.isNotEmpty() }) {
+                viewModel.comparePlanScenarios(days = 14)
+              }
               .also { act { viewModel.dismissPlanScenarios() } }
           },
         )
@@ -199,39 +178,33 @@ class PerfBenchTest {
     )
   }
 
-  private fun act(block: () -> Unit): Result {
+  private fun act(answered: () -> Boolean = { true }, block: () -> Unit): Result {
     tape.clear()
-    PerfLab.samples.clear()
     val t0 = System.nanoTime()
     instrumentation.runOnMainSync(block)
-    return settle(t0, minimumMs = 500)
+    return settle(t0, minimumMs = 500, answered)
   }
 
   /** Waits until nothing heavy has run anywhere for 700 ms, then reads the tape. */
-  private fun settle(t0: Long, minimumMs: Long): Result {
+  private fun settle(t0: Long, minimumMs: Long, answered: () -> Boolean = { true }): Result {
     val deadline = SystemClock.uptimeMillis() + 150_000
     var quietSince = SystemClock.uptimeMillis()
     val begun = SystemClock.uptimeMillis()
-    var seen = PerfLab.samples.size
     while (SystemClock.uptimeMillis() < deadline) {
       SystemClock.sleep(25)
       val now = SystemClock.uptimeMillis()
       val nowNs = System.nanoTime()
       val heavy = tape.since(nowNs - 60_000_000L).any { it.ms > 8 }
-      val count = PerfLab.samples.size
-      if (tape.runningMs() > 8 || heavy || PerfLab.inFlight.get() > 0 || count != seen) quietSince = now
-      seen = count
+      if (tape.runningMs() > 8 || heavy || !answered()) quietSince = now
       if (now - quietSince > 700 && now - begun > minimumMs) break
     }
     val messages = tape.since(t0)
-    val engine = PerfLab.samples.toList()
     val last = messages.filter { it.ms > 8 }.maxOfOrNull { it.end } ?: t0
     return Result(
       settledMs = (last - t0) / 1e6,
       busyMs = messages.sumOf { it.ms },
       longestMs = messages.maxOfOrNull { it.ms } ?: 0.0,
       frames = messages.filter { it.frame }.map { it.ms },
-      engine = engine,
     )
   }
 
@@ -280,14 +253,6 @@ class PerfBenchTest {
         "${line("busy", Result::busyMs)} ${line("longest", Result::longestMs)} " +
         line("slowFrames") { r -> r.frames.count { it > 16.7 }.toDouble() }
     )
-    results.flatMap { it.engine }.groupBy { it.name }.forEach { (engine, samples) ->
-      val v = samples.map { it.ms }
-      out(
-        "$name engine=$engine runsPerAction=${"%.1f".format(samples.size / results.size.toDouble())} " +
-          "ms=${p(v, .5)}[${p(v, 0.0)}..${p(v, 1.0)}] " +
-          "threads=${samples.map { it.thread.substringBefore("-worker") }.distinct()}"
-      )
-    }
   }
 
   private fun memory() {

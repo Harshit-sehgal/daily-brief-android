@@ -75,14 +75,11 @@ import com.example.ui.theme.Accents
 import com.example.ui.theme.UiDensity
 import com.example.ui.theme.toViewZoom
 import com.example.receiver.BriefingAndReminderReceiver
-import com.example.perf.PerfLab
-import com.example.perf.offMainWhenFixed
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -99,6 +96,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.withContext
@@ -290,7 +288,6 @@ private data class PlanHealthScheduleInputs(
 private data class PlanHealthInputs(
   val board: PlanBoard?,
   val items: List<PlanItem>,
-  val relationBoardIds: Set<String>,
   val blocks: List<com.example.data.model.PlanBlock>,
   val commitments: List<BriefingEvent>,
   val schedules: PlanHealthScheduleInputs,
@@ -612,32 +609,25 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   val planItemScheduleAssignmentsInFlight: StateFlow<Set<String>> =
     _planItemScheduleAssignmentsInFlight.asStateFlow()
 
-  /** One source for both halves of a task, so one write is one recomputation rather than two. */
-  private val planItemsForAnalysis: Flow<List<PlanItem>?> =
-    if (PerfLab.flowFix) flowOf(null) else planItems
-
+  // The analyses below take their tasks from the same snapshot as their blocks. Reading planItems as
+  // well delivered every write twice, and the first delivery paired new tasks with old blocks. They
+  // run on Default: on a large plan each one costs several frames.
   val criticalPath: StateFlow<CriticalPathUiState> =
-    combine(activePlanBoard, planItemsForAnalysis, planGanttItems, planDependencies) {
-        board,
-        observedItems,
-        relations,
-        dependencies ->
-        val items = observedItems ?: relations.map { it.item }
+    combine(activePlanBoard, planGanttItems, planDependencies) { board, relations, dependencies ->
         if (board == null) {
           CriticalPathUiState(unavailableReason = "Choose a Plan board first")
         } else if (
-          items.any { it.boardId != board.id } ||
-            relations.any { it.item.boardId != board.id } ||
+          relations.any { it.item.boardId != board.id } ||
             dependencies.any { it.boardId != board.id }
         ) {
           CriticalPathUiState(unavailableReason = "Critical path is refreshing…")
         } else {
           val result =
-            PerfLab.time("criticalPath") { CriticalPathEngine.analyze(
-              items = items,
+            CriticalPathEngine.analyze(
+              items = relations.map { it.item },
               blocks = relations.flatMap(PlanItemWithBlocks::blocks),
               dependencies = dependencies,
-            ) }
+            )
           if (result.isComplete) CriticalPathUiState(result = result, unavailableReason = null)
           else {
             CriticalPathUiState(
@@ -653,7 +643,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           }
         }
       }
-      .offMainWhenFixed()
+      .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), CriticalPathUiState())
 
   val planCommitments: StateFlow<List<BriefingEvent>> =
@@ -957,9 +947,36 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     _portfolioTimeline.value = null
   }
 
-  private suspend fun <T> onPlanner(name: String, block: () -> T): T =
-    if (PerfLab.flowFix) withContext(Dispatchers.Default) { PerfLab.time(name, block) }
-    else PerfLab.time(name, block)
+  private val planningLane = PlanningLane(viewModelScope)
+
+  /**
+   * Everything the planner plans from, and nothing else. Read again after it has run, to notice an
+   * edit or a sync made meanwhile; a null [schedule] means none has been set up.
+   */
+  private data class PlanningInputs(
+    val schedule: WorkingCalendarSpec?,
+    val relations: List<PlanItemWithBlocks>,
+    val dependencies: List<PlanDependency>,
+    val commitments: List<WorkingInterval>,
+  )
+
+  private suspend fun planningInputs(boardId: String, start: Long, end: Long) =
+    PlanningInputs(
+      schedule = planRepository.observeDefaultWorkingCalendar().first()?.spec,
+      relations = planGanttItems.rowsOf(boardId, activePlanBoardId) { it.item.boardId },
+      dependencies = planDependencies.rowsOf(boardId, activePlanBoardId) { it.boardId },
+      commitments = ScheduleAnalysis.fixedCommitments(repository.eventsInRangeOnce(start, end)),
+    )
+
+  /**
+   * Drops the question being worked out and any answer on show. Called on leaving the Plan or
+   * its board: an answer opening on a later visit would describe the plan as it was.
+   */
+  fun abandonPlanning() {
+    planningLane.cancel()
+    _planScenarios.value = emptyList()
+    _autoPlan.value = null
+  }
 
   private val _planScenarios = MutableStateFlow<List<PlanScenario>>(emptyList())
 
@@ -973,29 +990,32 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       message("Choose a plan board before comparing approaches")
       return
     }
-    viewModelScope.launch {
+    planningLane.request("compare $days $boardId") {
       try {
-        val calendar = planRepository.observeDefaultWorkingCalendar().first()
-        if (calendar == null) {
-          message("Set up a working schedule before comparing approaches")
-          return@launch
-        }
-        val relations = planGanttItems.value
         val now = System.currentTimeMillis()
         val start = ScheduleAnalysis.startOfDay(now)
         val end = ScheduleAnalysis.startOfDayOffset(start, days)
-        val commitments = ScheduleAnalysis.fixedCommitments(repository.eventsInRangeOnce(start, end))
-        _planScenarios.value =
-          onPlanner("comparePlanScenarios") { PlanScenarios.compare(
-            items = relations.map { it.item },
-            blocks = relations.flatMap { it.blocks },
-            fixedCommitments = commitments,
-            dependencies = planDependencies.value,
-            schedule = calendar.spec,
-            rangeStartMs = start,
-            rangeEndMs = end,
-            nowMs = now,
-          ) }
+        val result =
+          planningLane.compute({ planningInputs(boardId, start, end) }) { inputs ->
+            inputs.schedule?.let { schedule ->
+              PlanScenarios.compare(
+                items = inputs.relations.map { it.item },
+                blocks = inputs.relations.flatMap { it.blocks },
+                fixedCommitments = inputs.commitments,
+                dependencies = inputs.dependencies,
+                schedule = schedule,
+                rangeStartMs = start,
+                rangeEndMs = end,
+                nowMs = now,
+              )
+            }
+          }
+        if (result == null) {
+          message("Set up a working schedule before comparing approaches")
+        } else if (activePlanBoardId.value == boardId) {
+          // Not shown over another board, if the person has moved to one meanwhile.
+          _planScenarios.value = result
+        }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1005,12 +1025,14 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   }
 
   fun dismissPlanScenarios() {
+    planningLane.cancel()
     _planScenarios.value = emptyList()
   }
 
   /** Hands the chosen scenario to the ordinary proposal review rather than writing it outright. */
   fun choosePlanScenario(key: String) {
     val scenario = _planScenarios.value.firstOrNull { it.key == key } ?: return
+    planningLane.cancel()
     _planScenarios.value = emptyList()
     _autoPlan.value = scenario.result
   }
@@ -1027,29 +1049,32 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       message("Choose a plan board before planning it")
       return
     }
-    viewModelScope.launch {
+    planningLane.request("propose $days $boardId") {
       try {
-        val calendar = planRepository.observeDefaultWorkingCalendar().first()
-        if (calendar == null) {
-          message("Set up a working schedule before planning")
-          return@launch
-        }
-        val relations = planGanttItems.value
         val now = System.currentTimeMillis()
         val start = ScheduleAnalysis.startOfDay(now)
         val end = ScheduleAnalysis.startOfDayOffset(start, days)
-        val commitments = ScheduleAnalysis.fixedCommitments(repository.eventsInRangeOnce(start, end))
-        _autoPlan.value =
-          onPlanner("proposePlan") { AutoPlan.propose(
-            items = relations.map { it.item },
-            blocks = relations.flatMap { it.blocks },
-            fixedCommitments = commitments,
-            dependencies = planDependencies.value,
-            schedule = calendar.spec,
-            rangeStartMs = start,
-            rangeEndMs = end,
-            nowMs = now,
-          ) }
+        val result =
+          planningLane.compute({ planningInputs(boardId, start, end) }) { inputs ->
+            inputs.schedule?.let { schedule ->
+              AutoPlan.propose(
+                items = inputs.relations.map { it.item },
+                blocks = inputs.relations.flatMap { it.blocks },
+                fixedCommitments = inputs.commitments,
+                dependencies = inputs.dependencies,
+                schedule = schedule,
+                rangeStartMs = start,
+                rangeEndMs = end,
+                nowMs = now,
+              )
+            }
+          }
+        if (result == null) {
+          message("Set up a working schedule before planning")
+        } else if (activePlanBoardId.value == boardId) {
+          // Not shown over another board, if the person has moved to one meanwhile.
+          _autoPlan.value = result
+        }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1059,6 +1084,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   }
 
   fun dismissPlanProposal() {
+    planningLane.cancel()
     _autoPlan.value = null
   }
 
@@ -1067,6 +1093,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     val proposal = _autoPlan.value ?: return
     val boardId = activePlanBoardId.value ?: return
     if (proposal.proposals.isEmpty()) return
+    planningLane.cancel()
     viewModelScope.launch {
       try {
         val result = planRepository.applyPlanProposals(proposal.proposals, boardId)
@@ -1319,18 +1346,18 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             val start = ScheduleAnalysis.startOfDayOffset(ScheduleAnalysis.startOfDay(now), -6)
             val end = ScheduleAnalysis.startOfDayOffset(start, 7)
             val inWeek = history.filter { it.createdAt in start until end }
-            PerfLab.time("weeklyReview") { WeeklyReview.summarise(
+            WeeklyReview.summarise(
               items = relations.map { it.item },
               blocks = relations.flatMap { it.blocks },
               rescheduleCount = inWeek.count { it.mutationType == PlanMutationType.BLOCK_EDIT },
               createdTaskCount = inWeek.count { it.mutationType == PlanMutationType.ITEM_CREATE },
               rangeStartMs = start,
               rangeEndMs = end,
-            ) }
+            )
           }
         }
       }
-      .offMainWhenFixed()
+      .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), null)
 
   /** Journal changes since the person last acknowledged the active board's digest. */
@@ -1626,16 +1653,13 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   private val planHealthInputs =
     combine(
       activePlanBoard,
-      planItemsForAnalysis,
       planGanttItems,
       planCommitments,
       planHealthScheduleInputs,
-    ) { board, observedItems, relations, commitments, schedules ->
-      val items = observedItems ?: relations.map { it.item }
+    ) { board, relations, commitments, schedules ->
       PlanHealthInputs(
         board = board,
-        items = items,
-        relationBoardIds = relations.mapTo(mutableSetOf()) { it.item.boardId },
+        items = relations.map { it.item },
         blocks = relations.flatMap(PlanItemWithBlocks::blocks),
         commitments = commitments,
         schedules = schedules,
@@ -1658,7 +1682,6 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           ?: return@combine PlanHealthUiState(unavailableReason = "Set a working week in Settings")
         if (
           inputs.items.any { it.boardId != board.id } ||
-            inputs.relationBoardIds.any { it != board.id } ||
             dependencies.any { it.boardId != board.id } ||
             inputs.commitments.any { it.kanbanBoard != board.name }
         ) {
@@ -1682,7 +1705,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
         val rangeEnd = ScheduleAnalysis.startOfDayOffset(rangeStart, PLAN_HEALTH_DAYS)
         val now = System.currentTimeMillis()
         runCatching {
-            PerfLab.time("planHealth") { MultiSchedulePlanHealth.evaluate(
+            MultiSchedulePlanHealth.evaluate(
               schedules = resolvedSchedules.specsByScheduleId,
               scheduleIdByItemId = resolvedSchedules.scheduleIdByItemId,
               rangeStart = rangeStart,
@@ -1694,7 +1717,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
                 ScheduleAnalysis.fixedCommitments(inputs.commitments)
                   .filter { it.endAt > rangeStart && it.startAt < rangeEnd },
               dependencies = dependencies,
-            ) }
+            )
           }
           .fold(
             onSuccess = { result ->
@@ -1716,7 +1739,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             },
           )
       }
-      .offMainWhenFixed()
+      .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), PlanHealthUiState())
 
   fun saveWorkingCalendar(spec: WorkingCalendarSpec, onComplete: (Boolean) -> Unit = {}) {
@@ -1838,6 +1861,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   }
 
   fun setActivePlanBoard(boardId: String) {
+    abandonPlanning()
     viewModelScope.launch {
       if (!planRepository.setActiveBoard(boardId)) message("That plan board is unavailable")
     }
