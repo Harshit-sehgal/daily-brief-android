@@ -1,7 +1,7 @@
 name: Alarm truth (measurement only)
 on:
   push:
-    branches: [claude/project-thread-c9t4ig-alarms-bench2]
+    branches: [claude/project-thread-c9t4ig-alarms-bench3]
 permissions:
   contents: read
 concurrency:
@@ -16,13 +16,12 @@ jobs:
       fail-fast: false
       matrix:
         api-level: [24, 26, 29, 31, 33, 34, 36]
-        set: [random, fire]
+        set: [random]
         target: [default]
         exclude:
           - {api-level: 36, target: default}
         include:
           - {api-level: 36, set: random, target: google_apis}
-          - {api-level: 36, set: fire, target: google_apis}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5

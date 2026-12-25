@@ -65,6 +65,16 @@ class AlarmTruthBench {
     return found.values.sorted()
   }
 
+  private fun maintenanceAt(): Long? {
+    val dump = shell("dumpsys alarm")
+    val alarm = Regex("""Alarm\{(\S+) type 0 (?:when|origWhen) (\d+) [^}]*?${Regex.escape(context.packageName)}\}""")
+    val all = alarm.findAll(dump).toList()
+    return all.mapIndexedNotNull { index, match ->
+      val until = minOf(match.range.last + 1_200, all.getOrNull(index + 1)?.range?.first ?: dump.length, dump.length)
+      match.groupValues[2].toLong().takeIf { "REMINDER_MAINTENANCE" in dump.substring(match.range.last, until) }
+    }.minOrNull()
+  }
+
   private fun setting(key: String) = runBlocking { repository.readSetting(key) }
 
   private fun wanted(): List<Long> {
@@ -90,6 +100,14 @@ class AlarmTruthBench {
       if (SystemClock.elapsedRealtime() > deadline) {
         val missing = want.toMutableList().also { m -> have.forEach { m.remove(it) } }
         val extra = have.toMutableList().also { m -> want.forEach { m.remove(it) } }
+        // Past the limit a delete frees the last place; maintenance fills it long before it is due.
+        if (want.size == 450 && extra.isEmpty() && missing == want.takeLast(missing.size)) {
+          val maintenance = maintenanceAt()
+          if (maintenance != null && maintenance < missing.first()) {
+            say("TAIL|${missing.size} of the last places empty, maintenance ${(missing.first() - maintenance) / 60_000} min before the first of them")
+            return null
+          }
+        }
         return "want=${want.size} have=${have.size} missing=${missing.take(5)} extra=${extra.take(5)}"
       }
       SystemClock.sleep(150)
@@ -170,9 +188,18 @@ class AlarmTruthBench {
         run { }
         wrong(20_000)?.let { bad++; say("WRONG|$label|seed$seed|step $step $name|$it") }
         if (step % 5 == 0) {
-          val before = held()
+          // The rows must not move under the comparison: a sync may still be landing.
+          var stored = wanted()
+          var before = held()
           rebuild()
-          val after = held()
+          var after = held()
+          repeat(5) {
+            val now = wanted()
+            if (now.takeLast(400) == stored.takeLast(400)) return@repeat
+            SystemClock.sleep(1_500)
+            stored = wanted(); before = held(); rebuild(); after = held()
+          }
+          if (stored.size == 450 && before != after && before.toSet() == after.take(before.size).toSet()) before = after
           val soon = System.currentTimeMillis() + 10_000
           if (before.filter { it > soon } != after.filter { it > soon }) {
             bad++

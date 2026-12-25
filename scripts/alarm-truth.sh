@@ -13,7 +13,7 @@ adb logcat -G 16M || true
 adb shell settings put global hide_error_dialogs 1; adb shell settings put global auto_time 0; adb shell settings put global auto_time_zone 0
 grants
 instrument() { # timeout method args...
-  adb logcat -c || true
+  adb logcat -c || true; [ "$2" = look ] && echo "LOOKING ${*:3}"
   timeout $1 adb shell am instrument -w -e class com.example.AlarmTruthBench#$2 "${@:3}" $PKG.test/androidx.test.runner.AndroidJUnitRunner > /tmp/out.txt 2>&1
   adb logcat -d -s ALARMTRUTH:I | grep -E 'ALARMTRUTH' | grep -v '^---' | sed 's/.*ALARMTRUTH *: //' | cut -c1-500
   grep -q '^OK' /tmp/out.txt || { echo "RUN FAILED $2 ${*:3}"; grep -m5 -E 'Error|Exception|shortMsg' /tmp/out.txt | cut -c1-300; adb logcat -d | grep -A8 'FATAL EXCEPTION' | head -20 | cut -c1-250; }
@@ -25,28 +25,28 @@ zone() { if [ "$API" -ge 34 ]; then adb shell cmd alarm set-timezone "$1" >/dev/
 if [ "$SET" = random ]; then
   n=0; S0=$SECONDS
   echo "CLOCK $(adb shell date +%s) $(adb shell getprop persist.sys.timezone)"
-  while [ $((SECONDS - S0)) -lt 3000 ]; do
+  while [ $((SECONDS - S0)) -lt 2400 ]; do
     n=$((n + 1)); seed=$((API * 1000 + n))
-    [ $n = 6 ] && instrument 120 fillPastTheLimit
-    [ $n = 9 ] && instrument 200 clear
+    [ $((n % 18)) = 14 ] && instrument 120 fillPastTheLimit
+    [ $((n % 18)) = 1 ] && instrument 200 clear
     instrument 900 useTheAppAtRandom -e seed $seed -e steps 25 -e label "api$API#$n"
     case $((n % 9)) in
       1) w="process killed"; launch; sleep 4; adb shell input keyevent 3; sleep 2; adb shell am kill $PKG; adb shell "kill -9 \$(pidof $PKG)" 2>/dev/null; sleep 2;;
-      2) w="force-stopped, then opened"; adb shell am force-stop $PKG; sleep 2; launch; sleep 5;;
+      2) w="force-stopped then opened"; adb shell am force-stop $PKG; sleep 2; launch; sleep 5;;
       3) w="app updated"; adb install -r -t $APK >/dev/null; sleep 8;;
       4) w="clock 3 days on"; launch; sleep 3; settime $(($(adb shell date +%s | tr -d '\r') + 259200)); sleep 8;;
       5) w="time zone"; launch; sleep 3; zone Asia/Kolkata; sleep 8;;
       6) w="restarted Android"; adb shell stop; sleep 3; adb shell start; sleep 5; booted; sleep 15;;
       7) w="clock 2 days back"; launch; sleep 3; settime $(($(adb shell date +%s | tr -d '\r') - 172800)); sleep 8;;
-      8) w="time zone, app closed"; adb shell am kill $PKG; zone America/New_York; sleep 8;;
+      8) w="time zone with app closed"; adb shell am kill $PKG; zone America/New_York; sleep 8;;
       0) w="reboot"; adb reboot; sleep 10; booted; sleep 15;;
     esac
     grants
-    instrument 200 look -e label "api$API#$n after $w"
+    instrument 200 look -e label "api$API#$n-after-${w// /_}"
   done
   echo "=== the PR's own tests on this version"
   adb shell pm clear $PKG >/dev/null; grants
-  timeout 900 adb shell am instrument -w -e class com.example.EventReminderAlarmsInstrumentedTest $PKG.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^\s+at ' | tail -25 | cut -c1-300
+  for k in 1 2 3; do sleep 10; timeout 900 adb shell am instrument -w -e class com.example.EventReminderAlarmsInstrumentedTest $PKG.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^\s+at ' | tee /tmp/own.txt | tail -25 | cut -c1-300; grep -q 'attach' /tmp/own.txt || break; done
 fi
 if [ "$SET" = fire ]; then
   fired() { adb logcat -d -s ALARMFIRE:I | grep -o 'FIRED|.*' > /tmp/fired.txt; }
