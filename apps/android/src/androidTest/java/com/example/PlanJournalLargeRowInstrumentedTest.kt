@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.core.ScheduleAnalysis
@@ -205,18 +206,20 @@ class PlanJournalLargeRowInstrumentedTest {
           updatedAt = 1,
         )
       }
-    dao.insertItems(rows)
-    dao.insertBlocks(
-      rows.map { item ->
-        PlanBlock(
-          id = "block_${item.id}",
-          planItemId = item.id,
-          startAt = day,
-          endAt = day + 1_800_000L,
-          createdAt = 1,
-          updatedAt = 1,
+    database.withTransaction {
+      rows.forEach { item ->
+        dao.insertItem(item)
+        dao.insertBlock(
+          PlanBlock(
+            id = "block_${item.id}",
+            planItemId = item.id,
+            startAt = day,
+            endAt = day + 1_800_000L,
+            createdAt = 1,
+            updatedAt = 1,
+          )
         )
       }
-    )
+    }
   }
 }
