@@ -19,7 +19,9 @@ authoritative for Apply, and the local engine (`modules/planner-engine`) powers 
 ## Offline posture
 
 Today, the project list, project boards, and the weekly portfolio strip cache their last
-successful payload per workspace under the app's document directory. If the server is
+successful payload per workspace under the app's document directory. Today (while the kept day
+is still today) and the Planner open on that copy and replace it when the server answers; a
+read that stays silent for 20 seconds counts as unreachable. If the server is
 unreachable, those screens show the cached data with an explicit offline label. Planning can
 still produce a local preview when the native engine is available, but a missing or stale
 schedule snapshot keeps that preview non-authoritative; Apply, task edits,
