@@ -25,9 +25,5 @@ cell() {
 }
 
 for n in 100 1000 3000; do
-  for variant in base flow both; do cell $n map $variant; done
-  for variant in base flow; do cell $n outline $variant; cell $n board $variant; done
-  for variant in base flow both; do cell $n planner $variant 5; done
+  for variant in base lazy; do cell $n map $variant; done
 done
-cell 40 day base
-cell 200 day base

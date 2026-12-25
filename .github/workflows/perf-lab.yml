@@ -2,13 +2,13 @@ name: Perf lab
 
 on:
   push:
-    branches: [claude/project-thread-c9t4ig]
+    branches: [claude/project-thread-c9t4ig-lazymap-bench]
 
 permissions:
   contents: read
 
 concurrency:
-  group: perf-lab
+  group: perf-lab-lazymap
   cancel-in-progress: true
 
 jobs:
