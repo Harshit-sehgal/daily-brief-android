@@ -663,11 +663,18 @@ class MapReferenceBench {
     android.os.ParcelFileDescriptor.AutoCloseInputStream(besideTalkBack.executeShellCommand(command))
       .use { it.readBytes().decodeToString() }
 
+  private fun inside(node: android.view.accessibility.AccessibilityNodeInfo): List<String> =
+    (0 until node.childCount).mapNotNull { node.getChild(it) }.flatMap { child ->
+      listOfNotNull((child.contentDescription ?: child.text)?.toString()) + inside(child)
+    }
+
   private fun spokenNode(): String {
     val node = besideTalkBack.rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
       ?: return "(nothing)"
     val box = android.graphics.Rect().also(node::getBoundsInScreen)
-    return (node.contentDescription ?: node.text ?: node.className).toString().replace('\n', ' ').take(48) + "@${box.left},${box.top}"
+    val own = (node.contentDescription ?: node.text)?.toString()
+    return (own ?: ("[" + inside(node).joinToString(" + ").ifEmpty { node.viewIdResourceName ?: node.className.toString() } + "]"))
+      .replace('\n', ' ').take(44) + "@${box.left},${box.top}"
   }
 
   private fun find(node: android.view.accessibility.AccessibilityNodeInfo?, words: String): android.view.accessibility.AccessibilityNodeInfo? {
@@ -687,28 +694,44 @@ class MapReferenceBench {
     Thread.sleep(4_000)
     say("TALKBACK|$config|enabled=" + shellBeside("settings get secure enabled_accessibility_services").trim() +
       "|exploring=" + context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled)
-    open()
-    for (main in listOf(true, false)) {
-      val name = if (main) "main" else "lazy"
-      fresh(main)
-      Thread.sleep(1_500)
-      val first = find(besideTalkBack.rootInActiveWindow, title(1))
-      val got = first?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-      Thread.sleep(1_200)
-      val heard = mutableListOf(spokenNode())
-      repeat(36) {
-        gesture("right")
-        Thread.sleep(1_100)
-        heard += spokenNode()
+    for (name in listOf("main", "lazy", "outline")) {
+      MapBench.main = name == "main"
+      if (exists("gantt_exit_focus")) rule.onNodeWithTag("gantt_exit_focus").performClick()
+      rule.waitForIdle()
+      if (name == "outline") {
+        // A plain LazyColumn of the same tasks, to know what TalkBack does with one of those.
+        rule.onNodeWithTag("tab_Plan").performClick()
+        rule.waitUntilExactlyOneExists(hasTestTag("plan_view_switcher"), 30_000)
+        rule.onNodeWithText("Outline").performClick()
+      } else {
+        rule.onNodeWithTag("tab_Calendar").performClick()
+        rule.waitForIdle()
+        open()
+        fresh(name == "main")
       }
-      say("TALKBACK|$config|$name|start found=${first != null} focused=$got")
-      heard.chunked(9).forEach { say("  next|$name|" + it.joinToString(" > ")) }
-      val back = List(6) { gesture("left"); Thread.sleep(1_100); spokenNode() }
-      say("  back|$name|" + back.joinToString(" > "))
-      gesture("doubletap")
       Thread.sleep(2_500)
-      say("  double tap|$name|opened ${sheets.filter(::exists)}|move=${exists("gantt_move_mode")}")
-      closeEverything()
+      for (direction in listOf("right", "left")) {
+        if (direction == "left" && name != "outline") {
+          fresh(name == "main")
+          Thread.sleep(1_000)
+          rule.onNodeWithTag("gantt_rows").performTouchInput { down(Offset(40f, height * 0.8f)); repeat(8) { moveBy(Offset(0f, -height * 0.08f), 20) }; up() }
+          Thread.sleep(2_000)
+        }
+        val shownFirst = (1..tasks).firstOrNull { n -> find(besideTalkBack.rootInActiveWindow, title(n)) != null } ?: 0
+        val from = if (direction == "right") shownFirst else shownFirst + 2
+        val focused = find(besideTalkBack.rootInActiveWindow, title(from))
+          ?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+        Thread.sleep(1_500)
+        val heard = mutableListOf(spokenNode())
+        repeat(if (direction == "right") 40 else 24) {
+          gesture(direction)
+          Thread.sleep(1_300)
+          heard += spokenNode()
+        }
+        val lowest = (1..tasks).filter { n -> find(besideTalkBack.rootInActiveWindow, title(n)) != null }
+        say("TALKBACK|$config|$name|$direction from Ref $from focused=$focused|now on screen=${lowest.take(12)}")
+        heard.chunked(8).forEach { say("  $direction|$name|" + it.joinToString(" > ")) }
+      }
     }
   }
 
