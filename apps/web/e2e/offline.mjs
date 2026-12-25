@@ -66,8 +66,12 @@ const page = await context.newPage();
 // asked, which Safari does not. There the link is cut instead and the browser told so.
 const cut = engineName === "webkit";
 if (cut) {
-  await context.addInitScript(() => Object.defineProperty(Navigator.prototype, "onLine", { get: () => sessionStorage.getItem("cut") === null }));
-  await context.route(`${api}/**`, (route) => (link.gone ? route.abort() : route.continue()));
+  await context.addInitScript(() => {
+    const isCut = () => sessionStorage.getItem("cut") !== null;
+    Object.defineProperty(Navigator.prototype, "onLine", { get: () => !isCut() });
+    const real = window.fetch;
+    window.fetch = (...request) => (isCut() ? Promise.reject(new TypeError("Load failed")) : real(...request));
+  });
 }
 const setOffline = async (off) => {
   if (!cut) return context.setOffline(off);
