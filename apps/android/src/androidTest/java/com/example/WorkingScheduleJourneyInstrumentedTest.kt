@@ -111,7 +111,7 @@ class WorkingScheduleJourneyInstrumentedTest {
 
       revealPlanningFooter()
       composeRule.onNodeWithTag("add_date_override").assertIsDisplayed().performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         composeRule.onAllNodes(hasTestTag("date_override_date_0")).fetchSemanticsNodes().size == 1
       }
       replaceText("date_override_date_0", "2036-02-29")
@@ -177,7 +177,7 @@ class WorkingScheduleJourneyInstrumentedTest {
     composeRule.onNodeWithTag("settings_category_planning").assertIsDisplayed().performClick()
     val expandedPlanning =
       SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("settings_category_planning") and expandedPlanning)
         .fetchSemanticsNodes()

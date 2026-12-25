@@ -1,3 +1,4 @@
+import { withUnsent } from "./offline";
 import type {
   ApplyResponse,
   BaselineComparison,
@@ -94,6 +95,20 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * How long to wait on a link that has gone silent. A phone on a weak signal is not offline:
+ * a request there can neither answer nor fail for minutes, and the browser sets no limit of
+ * its own. Only for requests that are safe to give up on, because they can be sent again or
+ * have nothing left to say.
+ */
+const QUIET_MS = 20_000;
+
+function givesUp(): { signal: AbortSignal } {
+  const giveUp = new AbortController();
+  setTimeout(() => giveUp.abort(), QUIET_MS);
+  return { signal: giveUp.signal };
+}
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers: Record<string, string> = { ...(init?.headers as Record<string, string> | undefined) };
   if (init?.body) headers["Content-Type"] = "application/json";
@@ -146,11 +161,11 @@ export const client = {
   },
 
   logout(): Promise<{ ok: boolean }> {
-    return api("/v1/auth/logout", { method: "POST" });
+    return api("/v1/auth/logout", { method: "POST", ...givesUp() });
   },
 
   addTask(task: Task): Promise<{ ok: boolean }> {
-    return api("/v1/tasks", { method: "POST", body: JSON.stringify(task) });
+    return api("/v1/tasks", { method: "POST", body: JSON.stringify(task), ...givesUp() });
   },
 
   patchTask(id: string, patch: TaskPatch): Promise<Task> {
@@ -187,8 +202,9 @@ export const client = {
     return api("/v1/account", { method: "DELETE" });
   },
 
-  listTasks(): Promise<Task[]> {
-    return api("/v1/tasks");
+  /** The server's tasks, and the jots it has not been given yet. */
+  async listTasks(): Promise<Task[]> {
+    return withUnsent(await api("/v1/tasks"));
   },
 
   listProjects(): Promise<Project[]> {
@@ -207,6 +223,7 @@ export const client = {
     return api(`/v1/projects/${encodeURIComponent(projectId)}/tasks`, {
       method: "POST",
       body: JSON.stringify(task),
+      ...givesUp(),
     });
   },
 
