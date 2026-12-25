@@ -1675,7 +1675,7 @@ private const val ChangeDigestPreviewLimit = 6
  * is worse than none. Apply writes the whole set as one History entry, or nothing.
  */
 @Composable
-private fun AutoPlanDialog(
+internal fun AutoPlanDialog(
   result: com.example.core.AutoPlanResult?,
   items: List<PlanItem>,
   formatter: TimeFormatter,
@@ -1683,7 +1683,7 @@ private fun AutoPlanDialog(
   onDismiss: () -> Unit,
 ) {
   if (result == null) return
-  val titles = items.associate { it.id to it.title }
+  val titles = remember(items) { items.associate { it.id to it.title } }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Plan my week") },
