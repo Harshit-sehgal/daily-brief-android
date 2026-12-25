@@ -13,7 +13,9 @@ import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import com.example.ui.theme.InlineIconSize
 import com.example.ui.theme.Radius
@@ -35,6 +37,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1210,6 +1213,7 @@ private fun GanttTable(
   focused: Boolean,
 ) {
   val horizontalScroll = rememberScrollState()
+  val rowScroll = remember(horizontalScroll) { RowScroll(horizontalScroll) }
   val density = LocalDensity.current
   val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
   var timelineViewportWidthPixels by remember { mutableIntStateOf(0) }
@@ -1387,6 +1391,7 @@ private fun GanttTable(
                 Modifier.weight(1f)
                   .sharedHorizontalScroll(
                     state = horizontalScroll,
+                    gestures = rowScroll,
                     enabled = selectedMoveBlockId == null,
                     rightToLeft = rightToLeft,
                   )
@@ -1454,18 +1459,46 @@ private fun KeepComposedWhile(needed: Boolean) {
 }
 
 /**
+ * The shared sideways scroll as the rows' gestures drive it.
+ *
+ * A finger that lands on something already scrolling takes hold of it at once, which is how a touch
+ * stops a fling. With one gesture detector per row, a second finger resting on another row would
+ * take hold the same way and end the first finger's swipe, so a swipe in hand is not reported.
+ */
+private class RowScroll(private val shared: ScrollState) : ScrollableState by shared {
+  private var swipes = 0
+
+  override val isScrollInProgress: Boolean
+    get() = swipes == 0 && shared.isScrollInProgress
+
+  override suspend fun scroll(
+    scrollPriority: MutatePriority,
+    block: suspend ScrollScope.() -> Unit,
+  ) {
+    val swipe = scrollPriority == MutatePriority.UserInput
+    if (swipe) swipes++
+    try {
+      shared.scroll(scrollPriority, block)
+    } finally {
+      if (swipe) swipes--
+    }
+  }
+}
+
+/**
  * One row's window onto the timeline. It follows and drives [state] like `horizontalScroll`, but
  * leaves describing the scroll to the container, and measuring its extent to the date axis, which
  * has the same width and is always composed.
  */
 private fun Modifier.sharedHorizontalScroll(
   state: ScrollState,
+  gestures: ScrollableState,
   enabled: Boolean,
   rightToLeft: Boolean,
 ): Modifier =
   clipToBounds()
     .scrollable(
-      state = state,
+      state = gestures,
       orientation = Orientation.Horizontal,
       enabled = enabled,
       reverseDirection =
