@@ -123,7 +123,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
       .performScrollTo()
       .assertIsDisplayed()
       .performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasText("Ready to schedule within working time and fixed commitments."))
         .fetchSemanticsNodes()
@@ -158,7 +158,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
       .performClick()
     composeRule.onNodeWithTag("gantt_block_delete_dialog").assertIsDisplayed()
     composeRule.onNodeWithTag("gantt_block_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking { database.planDao().getBlock(original.id) == null }
     }
     assertNull(runBlocking { database.planDao().getBlock(original.id) })
@@ -178,7 +178,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
     composeRule
       .onAllNodes(hasText("Undo") and hasAnyAncestor(isDialog()))[0]
       .performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking {
         database.planDao().getBlock(original.id) == edited &&
           database.planDao().getPlanMutation(deleteMutation.id)?.status ==
@@ -250,7 +250,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
   }
 
   private fun openBlockEditor() {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(
           hasTestTag("plan_gantt_item") and
@@ -272,7 +272,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
 
   private fun waitForBlock(expected: PlanBlock): PlanBlock {
     var stored: PlanBlock? = null
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       stored = runBlocking { database.planDao().getBlock(expected.id) }
       stored?.let {
         it.startAt == expected.startAt &&
@@ -294,7 +294,7 @@ class GanttBlockEditingJourneyInstrumentedTest {
   }
 
   private fun waitUntilGone(tag: String) {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
     }
   }

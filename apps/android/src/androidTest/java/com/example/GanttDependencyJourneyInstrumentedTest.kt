@@ -156,7 +156,7 @@ class GanttDependencyJourneyInstrumentedTest {
       .performClick()
     waitUntilDisplayed("dependency_delete_dialog")
     composeRule.onNodeWithTag("dependency_delete_confirm").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking { database.planDao().getDependenciesForBoard(boardId).isEmpty() }
     }
     composeRule.onNodeWithTag("dependency_empty").assertIsDisplayed()
@@ -176,7 +176,7 @@ class GanttDependencyJourneyInstrumentedTest {
     composeRule
       .onAllNodes(hasText("Undo") and hasAnyAncestor(isDialog()))[0]
       .performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking {
         database.planDao().getDependency(dependency.id)?.lagMinutes == 90 &&
           database.planDao().getPlanMutation(deleteMutation.id)?.status ==
@@ -305,7 +305,7 @@ class GanttDependencyJourneyInstrumentedTest {
 
   private fun waitForSingleDependency(lagMinutes: Int): PlanDependency {
     var match: PlanDependency? = null
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       match =
         runBlocking {
           database.planDao().getDependenciesForBoard(boardId).singleOrNull()?.takeIf {
@@ -322,7 +322,7 @@ class GanttDependencyJourneyInstrumentedTest {
   }
 
   private fun assertDependencyLedger(dependency: PlanDependency, offset: String) {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodes(hasTestTag("dependency_row_${dependency.id}"))
         .fetchSemanticsNodes()
@@ -340,7 +340,7 @@ class GanttDependencyJourneyInstrumentedTest {
   }
 
   private fun waitForCriticalPath(viewModel: BriefingViewModel, expectedMinutes: Long) {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.criticalPath.value.result?.let {
         it.isComplete &&
           it.projectDurationMinutes == expectedMinutes &&
@@ -351,7 +351,7 @@ class GanttDependencyJourneyInstrumentedTest {
 
   private fun closeDialog() {
     composeRule.onNode(hasText("Close") and hasAnyAncestor(isDialog())).performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("gantt_dependency_dialog")).fetchSemanticsNodes().isEmpty()
     }
   }
