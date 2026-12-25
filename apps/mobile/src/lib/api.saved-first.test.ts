@@ -149,4 +149,27 @@ describe("reads on a poor connection", () => {
     await expect(client.todaySaved()).resolves.toBeNull();
     await expect(client.todayCached()).rejects.toBeInstanceOf(OfflineError);
   });
+
+  it("gives an overtaken read the later page and any task accepted since", async () => {
+    const project = { id: "home", name: "Home" };
+    const page = (...ids: string[]) => ({ project, stages: [], tasks: ids.map((id) => ({ id, title: id })) });
+    const answers: ((r: unknown) => void)[] = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => answers.push(resolve))));
+    const respond = async (i: number, payload: unknown) => {
+      answers[i]({ ok: true, json: async () => payload });
+      await vi.advanceTimersByTimeAsync(0);
+    };
+    const first = client.boardCached("home");
+    await vi.advanceTimersByTimeAsync(0);
+    const second = client.boardCached("home");
+    await vi.advanceTimersByTimeAsync(0);
+    await respond(1, page("a", "b"));
+    const added = client.addProjectTask("home", { id: "c", title: "c" } as never);
+    await vi.advanceTimersByTimeAsync(0);
+    await respond(2, { ok: true });
+    await added;
+    await respond(0, page("a"));
+    expect((await second).data.tasks.map((t) => t.id)).toEqual(["a", "b"]);
+    expect((await first).data.tasks.map((t) => t.id)).toEqual(["a", "b", "c"]);
+  });
 });

@@ -252,7 +252,7 @@ async function cachedRead<T>(
   const overtaken = (): CachedRead<T> | null => {
     const newest = newestReads.get(key);
     return newest && newest.asked > asked
-      ? { data: newest.data as T, stale: false, savedAt: newest.savedAt }
+      ? { data: catchUp(newest.data as T, newest.asked), stale: false, savedAt: newest.savedAt }
       : null;
   };
   try {
