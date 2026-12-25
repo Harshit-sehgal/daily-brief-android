@@ -191,6 +191,12 @@ class AppJourneyInstrumentedTest {
 
     composeRule.onNodeWithTag("tab_Plan").performClick()
     composeRule.onNodeWithText("Outline").performClick()
+    composeRule.waitUntil(timeoutMillis = 15_000) {
+      composeRule
+        .onAllNodes(hasTestTag("plan_item") and hasText(title))
+        .fetchSemanticsNodes()
+        .size == 1
+    }
     composeRule.onNode(hasTestTag("plan_item") and hasText(title)).performClick()
     composeRule.onNodeWithTag("task_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("task_delete_confirm").performClick()
