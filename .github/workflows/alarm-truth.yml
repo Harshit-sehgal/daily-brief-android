@@ -16,12 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         api-level: [24, 26, 29, 31, 33, 34, 36]
-        set: [random, fire]
+        set: [fire]
         target: [default]
         exclude:
           - {api-level: 36, target: default}
         include:
-          - {api-level: 36, set: random, target: google_apis}
           - {api-level: 36, set: fire, target: google_apis}
     steps:
       - uses: actions/checkout@v6

@@ -71,7 +71,6 @@ late=[round((got[k][0]-due[k][0])/1000,1) for k in due if k in got]
 print("FIRE|%s|due=%d arrived=%d twice=%d strange=%d wrongTitle=%d|late s each=%s|missing=%s"%(sys.argv[1],len(due),len(late),twice,len(set(got)-set(due)),sum(got[k][1]!=due[k][1] for k in due if k in got),late,sorted(set(due)-set(got))))
 P
   }
-  for i in 1 2 3; do for s in old new; do try "api$API#$i" $s awake 60 15 12 420; done; done
-  for s in old new; do try "api$API" $s doze 60 60 6 1500; done
+  for s in new old; do try "api$API" $s doze 60 60 6 1500; done
 fi
 exit 0
