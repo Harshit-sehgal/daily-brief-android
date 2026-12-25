@@ -29,12 +29,10 @@ for variant in base final final base; do
   adb shell pm grant $pkg android.permission.READ_CALENDAR
   adb shell pm grant $pkg android.permission.WRITE_CALENDAR
   adb shell cmd package compile -m speed -f "$pkg"
-  for c in uiSave edit delete undo move column apply; do
-    cell $variant $round none $c 8
-    cell $variant $round normal $c 8
-    cell $variant $round stalled $c 3
+  for rep in 1 2 3; do
+    cell $variant $round none afterMoves 5
+    cell $variant $round none afterMoves 12
   done
-  cell $variant $round slow uiSave 4
-  cell $variant $round normal syncTime 8
-  cell $variant $round normal race 6
+  cell $variant $round normal move 5
+  cell $variant $round normal edit 5
 done

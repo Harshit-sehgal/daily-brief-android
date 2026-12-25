@@ -124,6 +124,7 @@ class SyncLockBench {
       when (cell) {
         "uiSave" -> List(n) { uiSave(it) }
         "race" -> { race(); return }
+        "afterMoves" -> List(1) { afterMoves() }
         "syncTime" ->
           List(n) {
             val t = System.nanoTime()
@@ -161,6 +162,23 @@ class SyncLockBench {
     out("SAMPLE ms=%.1f syncing=${vm.isSyncing.value}".format(Locale.US, ms))
     endSync()
     return ms
+  }
+
+  /** n quick moves in the Timeline, no snackbar dismissed, then a save from the editor. */
+  private fun afterMoves(): Double {
+    val events = List(n) { manual("bench_moved_$it", base + it * 3_600_000L) }
+    val saved = manual("bench_saved", base)
+    runBlocking { dao.insertEvents(events + saved) }
+    Thread.sleep(500)
+    events.forEach { e ->
+      onMain { vm.moveEventToRange(e, e.startTime + 900_000, e.endTime + 900_000) }
+      Thread.sleep(300)
+    }
+    val token = vm.eventEditorCompletion.value
+    val t = System.nanoTime()
+    onMain { vm.saveEventFromEditor(vm.draftFrom(saved).copy(title = "Edited")) }
+    until("the save") { vm.eventEditorCompletion.value != token }
+    return (System.nanoTime() - t) / 1e6
   }
 
   private fun direct(i: Int): Double {
