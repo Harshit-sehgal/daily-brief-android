@@ -43,6 +43,15 @@ async function open(options, path = "/", signedIn = true) {
   return page;
 }
 
+/** Waits until the page has asked for nothing for a while: everything before is answered. */
+async function quiet(page, ms = 800) {
+  let last = Date.now();
+  const asked = () => (last = Date.now());
+  page.on("request", asked);
+  while (Date.now() - last < ms) await page.waitForTimeout(50);
+  page.off("request", asked);
+}
+
 try {
   // ── a desk ──────────────────────────────────────────────────────────────
   const page = await open({ viewport: { width: 1440, height: 900 } });
@@ -80,6 +89,43 @@ try {
   assert.equal(await page.locator(".page-error").count(), 0, "no error for an edit made straight after a jot");
   await inbox.locator("li.is-done", { hasText: "Quick one" }).waitFor();
   await page.locator("body").click({ position: { x: 5, y: 5 } });
+
+  // An edit reads back what it can have changed, not the whole notebook.
+  await quiet(page);
+  const calls = [];
+  const note = (q) => q.url().startsWith(api) && calls.push(`${q.method()} ${new URL(q.url()).pathname}`);
+  page.on("request", note);
+  await page.getByRole("checkbox", { name: "Renew the domain, done" }).click();
+  await inbox.locator("li.is-done", { hasText: "Renew the domain" }).waitFor();
+  await quiet(page);
+  assert.deepEqual(
+    calls.map((c) => c.replace(/tasks\/.*/, "tasks/…")).sort(),
+    ["GET /v1/plan-blocks", "GET /v1/portfolio", "GET /v1/today", "PATCH /v1/tasks/…"],
+    "a tick reads back the plan and the counts, nothing else",
+  );
+  page.off("request", note);
+  await page.getByRole("checkbox", { name: "Renew the domain, done" }).click();
+  await inbox.locator("li:not(.is-done)", { hasText: "Renew the domain" }).waitFor();
+
+  // The signal drops after the server has saved a tick and before it can say so. The page
+  // takes the tick back and says why; the next edit finds out what the server really holds.
+  await page.route("**/v1/tasks/*", async (route) => {
+    await route.fetch();
+    await route.abort("internetdisconnected");
+  });
+  await page.getByRole("checkbox", { name: "Renew the domain, done" }).click();
+  await page.locator(".page-error", { hasText: "that change was not saved" }).waitFor();
+  await inbox.locator("li:not(.is-done)", { hasText: "Renew the domain" }).waitFor();
+  await page.unroute("**/v1/tasks/*");
+  problems.splice(0, problems.length, ...problems.filter((p) => !/ERR_INTERNET_DISCONNECTED/.test(p)));
+  await page.getByRole("checkbox", { name: "Reply to Kiran about the workshop, done" }).click();
+  await inbox.locator("li.is-done", { hasText: "Renew the domain" }).waitFor();
+  assert.equal(await page.locator(".page-error").count(), 0, "the next good edit clears the note");
+  for (const title of ["Renew the domain", "Reply to Kiran about the workshop"]) {
+    await page.getByRole("checkbox", { name: `${title}, done` }).click();
+    await inbox.locator("li:not(.is-done)", { hasText: title }).waitFor();
+  }
+  await page.waitForLoadState("networkidle");
 
   // Highlighter (3): one touch marks a line.
   await page.keyboard.press("3");
