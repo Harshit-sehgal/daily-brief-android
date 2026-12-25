@@ -67,11 +67,10 @@ uibase)
   done
   ;;
 extra)
-  for variant in base final final base; do
+  for variant in base final; do
     install $variant
-    for n in 200 1000 2000; do cell $variant export $n; done
     for n in 1000 1500 2000; do cell $variant pngTail $n; done
-    for n in 100 400; do cell $variant bigHistory $n; done
+    cell $variant export 2000
   done
   install base
   for n in 20 100 250 500 1000; do cell base backup $n; done

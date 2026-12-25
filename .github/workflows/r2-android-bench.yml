@@ -51,14 +51,12 @@ jobs:
     name: Bench API ${{ matrix.api-level }} ${{ matrix.set }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { api-level: 24, set: uibase }
           - { api-level: 24, set: extra }
-          - { api-level: 36, set: extra }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6

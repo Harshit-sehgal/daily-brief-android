@@ -507,7 +507,9 @@ class R2Bench {
       requireNotNull(android.graphics.BitmapRegionDecoder.newInstance(png, 0, png.size, false))
     var drawn = 0
     var last = -1
-    for (i in 0 until n) {
+    // Decoding a region starts from the top of the picture each time, so look at every 100th row.
+    val looked = (99 until n step 100).toList()
+    for (i in looked) {
       val y = 160 + 44 * i
       val part = decoder.decodeRegion(android.graphics.Rect(0, y - 34, 1400, y + 10), null)
       val pixels = IntArray(part.width * part.height)
@@ -518,7 +520,7 @@ class R2Bench {
       }
       part.recycle()
     }
-    out("rowsDrawn=$drawn of $n last=$last height=${decoder.height}")
+    out("rowsDrawn=$drawn of ${looked.size} looked at, last=$last height=${decoder.height}")
   }
 
   /** Moving a project of [n] subtasks from the task editor, then opening the plan. */
