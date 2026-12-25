@@ -76,6 +76,16 @@ interface EventDao {
   @Query("SELECT * FROM briefing_events WHERE kanbanBoard = :board ORDER BY startTime ASC")
   fun getEventsForBoard(board: String): Flow<List<BriefingEvent>>
 
+  @Query(
+    "SELECT * FROM briefing_events WHERE startTime < :endExclusive AND endTime > :startInclusive " +
+      "AND kanbanBoard = :board ORDER BY startTime ASC"
+  )
+  fun getEventsForBoardInRange(
+    board: String,
+    startInclusive: Long,
+    endExclusive: Long,
+  ): Flow<List<BriefingEvent>>
+
   @Query("SELECT * FROM briefing_events WHERE source IN (:sources)")
   suspend fun getEventsBySources(sources: List<String>): List<BriefingEvent>
 

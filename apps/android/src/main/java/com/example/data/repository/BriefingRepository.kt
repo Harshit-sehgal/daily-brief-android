@@ -132,6 +132,13 @@ class BriefingRepository(
   fun eventsInRange(startInclusive: Long, endExclusive: Long): Flow<List<BriefingEvent>> =
     eventDao.getEventsInRange(startInclusive, endExclusive)
 
+  fun eventsForBoardInRange(
+    board: String,
+    startInclusive: Long,
+    endExclusive: Long,
+  ): Flow<List<BriefingEvent>> =
+    eventDao.getEventsForBoardInRange(board, startInclusive, endExclusive)
+
   fun eventsForBoard(board: String): Flow<List<BriefingEvent>> = eventDao.getEventsForBoard(board)
 
   // REDESIGN (docs/saas/09-server-invariants.md §1): this process-wide lane becomes a

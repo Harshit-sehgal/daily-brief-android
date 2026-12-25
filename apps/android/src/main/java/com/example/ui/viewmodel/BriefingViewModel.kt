@@ -653,7 +653,31 @@ constructor(
       .flowOn(Dispatchers.Default)
       .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), CriticalPathUiState())
 
+  /**
+   * The board's calendar entries in the days Plan Health looks at.
+   *
+   * Sync never forgets an entry, so the board's whole list grows for as long as the app is used.
+   * Home and every Plan view keep this flow open; it has to stay the size of a week.
+   */
   val planCommitments: StateFlow<List<BriefingEvent>> =
+    combine(activePlanBoard, _dayTick) { board, day -> board?.name to day }
+      .distinctUntilChanged()
+      .flatMapLatest { (board, day) ->
+        if (board == null) {
+          flowOf(emptyList())
+        } else {
+          val start = ScheduleAnalysis.startOfDay(day)
+          repository.eventsForBoardInRange(
+            board,
+            start,
+            ScheduleAnalysis.startOfDayOffset(start, PLAN_HEALTH_DAYS),
+          )
+        }
+      }
+      .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT), emptyList())
+
+  /** Every calendar entry on the board, for the Schedule map, whose overview spans all of them. */
+  val allPlanCommitments: StateFlow<List<BriefingEvent>> =
     activePlanBoard
       .flatMapLatest { board ->
         if (board == null) flowOf(emptyList()) else repository.eventsForBoard(board.name)
