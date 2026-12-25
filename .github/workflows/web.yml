@@ -117,8 +117,8 @@ jobs:
         run: npm ci
         working-directory: apps/web
 
-      - name: Install Playwright Chromium
-        run: npx playwright install --with-deps chromium
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium firefox webkit
         working-directory: apps/web
 
       - name: Build against the mock API
@@ -137,7 +137,8 @@ jobs:
           npx next start --port 3012 &
           for i in $(seq 1 60); do curl -sf http://localhost:3012/ >/dev/null && break; sleep 0.5; done
           node e2e/notebook.mjs
-          node e2e/offline.mjs
+          # The service worker is each engine's own; Safari's is the one an iPhone runs.
+          for engine in chromium firefox webkit; do DAILYBRIEF_BROWSER=$engine node e2e/offline.mjs; done
 
       - name: Rebuild in real-account mode against the mock
         run: npm run build

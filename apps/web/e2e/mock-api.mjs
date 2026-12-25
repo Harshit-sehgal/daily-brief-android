@@ -54,6 +54,7 @@ const stages = [
   { id: "done", name: "Done", rank: 2 },
 ];
 let world;
+let trouble = 0;
 function task(boardId, title, effortMinutes, extra = {}) {
   const t = { id: id("t"), boardId, columnId: boardId === "b1" ? null : "todo", title, rank: world.tasks.length, effortMinutes, priority: "normal", ...extra };
   world.tasks.push(t);
@@ -255,6 +256,9 @@ const routes = [
     return { workspaceId: "w1", csrfToken: "mock-csrf" };
   }],
   ["POST", /^\/v1\/auth\/logout$/, () => ({ ok: true })],
+  // From now on a new task is answered with this status, as by a proxy whose server is
+  // restarting or for a sign-in that has lapsed; 0 puts it right.
+  ["POST", /^\/v1\/fixture\/trouble$/, (_, __, q) => ((trouble = Number(q.get("status"))), { ok: true })],
   // Back to the seeded week, so a test run starts from the same page every time.
   ["POST", /^\/v1\/fixture\/reset$/, (_, __, q) => {
     SCENARIO = q.get("scenario") ?? SCENARIO;
@@ -364,6 +368,10 @@ createServer(async (req, res) => {
   // mock answered before a test could act, and hid a race the real server showed: an
   // edit to a just-jotted task arriving before the task itself.
   if (req.method === "POST" && /\/tasks$/.test(url.pathname)) await new Promise((done) => setTimeout(done, 250));
+  if (trouble && req.method === "POST" && /\/tasks$/.test(url.pathname)) {
+    res.writeHead(trouble, { "Content-Type": "application/json" });
+    return res.end(JSON.stringify({ error: "try later" }));
+  }
   for (const [method, pattern, handle] of routes) {
     const m = req.method === method && url.pathname.match(pattern);
     if (!m) continue;

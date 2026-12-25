@@ -1,3 +1,4 @@
+import { withUnsent } from "./offline";
 import type {
   ApplyResponse,
   BaselineComparison,
@@ -201,8 +202,9 @@ export const client = {
     return api("/v1/account", { method: "DELETE" });
   },
 
-  listTasks(): Promise<Task[]> {
-    return api("/v1/tasks");
+  /** The server's tasks, and the jots it has not been given yet. */
+  async listTasks(): Promise<Task[]> {
+    return withUnsent(await api("/v1/tasks"));
   },
 
   listProjects(): Promise<Project[]> {
