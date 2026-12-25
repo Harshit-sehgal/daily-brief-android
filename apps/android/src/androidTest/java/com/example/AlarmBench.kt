@@ -8,6 +8,7 @@ import com.example.data.model.BriefingEvent
 import com.example.data.model.EventSource
 import com.example.receiver.AlarmScheduler
 import com.example.receiver.OldAlarmScheduler
+import com.example.receiver.ReminderRequest
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -44,7 +45,7 @@ class AlarmBench {
     OldAlarmScheduler.replaceEventReminders(ctx, e, e, 30, enabled)
 
   private suspend fun new(e: List<BriefingEvent>, enabled: Boolean = true, rebuild: Boolean = false) =
-    AlarmScheduler.replaceEventReminders(ctx, e, e, 30, enabled, rebuild)
+    AlarmScheduler.replaceEventReminders(ctx, rebuild) { ReminderRequest(e, 30, enabled) }
 
   /** What the view model did after an edit: cancel the edited one, then replace all. */
   private fun moved(e: List<BriefingEvent>, k: Int) =
@@ -75,6 +76,19 @@ class AlarmBench {
       bench("remindersOff.after", n) { new(e, enabled = false) }
     }
   }
+
+  /** Fixed start, so the script can tell which reminders are missing. */
+  private val fixed =
+    events(40).mapIndexed { i, e ->
+      val s = (now / 86_400_000L + 2) * 86_400_000L + i * 1_800_000L
+      e.copy(startTime = s, endTime = s + 1_800_000L)
+    }
+
+  @Test fun f_old() = runBlocking { old(fixed) }
+
+  @Test fun f_new() = runBlocking { new(fixed) }
+
+  @Test fun f_clear() = runBlocking { new(fixed, enabled = false) }
 
   @Test fun b_arm() = runBlocking { new(events(40)) }
 
