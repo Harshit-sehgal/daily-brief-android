@@ -119,6 +119,7 @@ class FontScaleLoopBench {
         "recompositions=${recompositions() - changes} " +
         "pending=${Recomposer.runningRecomposers.value.map { "${it.state}/${it.hasPendingWork}" }}"
     )
+    describeRoots(name)
     writes.entries.sortedByDescending { it.value.get() }.take(8).forEach {
       say("$name   write x${it.value.get()} ${it.key}")
     }
@@ -135,6 +136,7 @@ class FontScaleLoopBench {
     app.registerActivityLifecycleCallbacks(
       object : android.app.Application.ActivityLifecycleCallbacks {
         override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {
+          roots.add("#${roots.size}@${a.resources.configuration.fontScale}" to a)
           say("activity created fontScale=${a.resources.configuration.fontScale}")
         }
 
@@ -160,6 +162,8 @@ class FontScaleLoopBench {
   fun bare() {
     countFrames()
     seed()
+    // Asked for early: this is what makes Compose publish its nodes.
+    instrumentation.uiAutomation
     val intent =
       Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_DESTINATION, "Plan")
     ActivityScenario.launch<MainActivity>(intent)
@@ -225,9 +229,46 @@ class FontScaleLoopBench {
       ?.firstOrNull()
 
   private fun press(text: String) {
-    var node = find(text)
-    while (node != null && !node.isClickable) node = node.parent
+    var node: AccessibilityNodeInfo? = null
+    repeat(20) {
+      if (node == null) {
+        node = find(text)
+        if (node == null) Thread.sleep(500)
+      }
+    }
+    if (node == null) say("not found '$text' on: ${words(instrumentation.uiAutomation.rootInActiveWindow).take(30)}")
+    while (node?.isClickable == false) node = node?.parent
     say("press '$text' ${node?.performAction(AccessibilityNodeInfo.ACTION_CLICK)}")
+  }
+
+  private fun words(node: AccessibilityNodeInfo?): List<String> =
+    if (node == null) listOf("(no window)")
+    else
+      listOfNotNull(node.text?.toString(), node.contentDescription?.toString()) +
+        (0 until node.childCount).flatMap { words(node.getChild(it)).filter { word -> word != "(no window)" } }
+
+  private val roots = java.util.concurrent.CopyOnWriteArrayList<Pair<String, android.app.Activity>>()
+
+  /** What the compose rule is waiting for: which screens still say they have layout to do. */
+  private fun describeRoots(name: String) {
+    instrumentation.runOnMainSync {
+      roots.forEach { (id, activity) ->
+        val views = ArrayDeque<android.view.View>(listOf(activity.window.decorView))
+        while (views.isNotEmpty()) {
+          val view = views.removeFirst()
+          if (view is androidx.compose.ui.platform.ViewRootForTest) {
+            say(
+              "$name   root $id destroyed=${activity.isDestroyed} attached=${view.isAttachedToWindow} " +
+                "resumed=${view.isLifecycleInResumedState} pendingLayout=${view.hasPendingMeasureOrLayout} " +
+                "size=${view.width}x${view.height}"
+            )
+          }
+          if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) views.add(view.getChildAt(i))
+          }
+        }
+      }
+    }
   }
 
   private fun seed() {

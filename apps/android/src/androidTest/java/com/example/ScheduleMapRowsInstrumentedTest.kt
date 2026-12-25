@@ -1,10 +1,14 @@
 package com.example
 
+import android.app.Activity
 import android.app.UiAutomation
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.View
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
@@ -40,6 +44,8 @@ import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.example.core.ScheduleAnalysis
 import com.example.data.database.AppDatabase
 import com.example.data.model.PlanBlock
@@ -176,13 +182,15 @@ class ScheduleMapRowsInstrumentedTest {
     composeRule.waitForIdle()
     val preview = previewStart()
 
-    instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
-    settle()
+    changeDevice({ it.orientation == Configuration.ORIENTATION_LANDSCAPE }) {
+      instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_90)
+    }
     waitForTag("gantt_move_mode")
     assertEquals(preview, previewStart())
 
-    instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
-    settle()
+    changeDevice({ it.orientation == Configuration.ORIENTATION_PORTRAIT }) {
+      instrumentation.uiAutomation.setRotation(UiAutomation.ROTATION_FREEZE_0)
+    }
     waitForTag("gantt_move_mode")
     assertEquals(preview, previewStart())
     composeRule.onNodeWithTag("gantt_move_cancel").performClick()
@@ -197,8 +205,7 @@ class ScheduleMapRowsInstrumentedTest {
     openMap(asPage = true)
     assertLinksMeetTheirRows()
 
-    shell("settings put system font_scale 2.0")
-    settle()
+    changeDevice({ it.fontScale == 2f }) { shell("settings put system font_scale 2.0") }
     waitForTag("gantt_rows")
     assertLinksMeetTheirRows()
   }
@@ -207,8 +214,9 @@ class ScheduleMapRowsInstrumentedTest {
   @SdkSuppress(minSdkVersion = 33) // A per-app language, which is how one app is turned around.
   fun linksMeetTheirBarsFromRightToLeft() {
     seed()
-    shell("cmd locale set-app-locales ${context.packageName} --locales ar")
-    settle()
+    changeDevice({ it.layoutDirection == View.LAYOUT_DIRECTION_RTL }) {
+      shell("cmd locale set-app-locales ${context.packageName} --locales ar")
+    }
     openMap(asPage = true)
     assertLinksMeetTheirRows(rightToLeft = true)
   }
@@ -395,9 +403,6 @@ class ScheduleMapRowsInstrumentedTest {
       marked = column.indices.filter { difference(column[it], plain) > 40 }.map { it + 2 }
       if (marked.isNotEmpty() && marked.all { abs(it - expected) <= 2 }) return
     }
-    java.io.File(context.getExternalFilesDir(null), "fail_${rightToLeft}_$number.png").outputStream().use {
-      screenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
-    }
     throw AssertionError("row $number: link expected at $expected px, drawn at $marked")
   }
 
@@ -527,15 +532,45 @@ class ScheduleMapRowsInstrumentedTest {
   }
 
   private fun setWindow(widthDp: Int, heightDp: Int) {
-    shell("wm density 320")
-    shell("wm size ${widthDp * 2}x${heightDp * 2}")
-    settle()
+    changeDevice({ it.densityDpi == 320 && it.smallestScreenWidthDp == widthDp }) {
+      shell("wm density 320")
+      shell("wm size ${widthDp * 2}x${heightDp * 2}")
+    }
   }
 
-  private fun settle() {
+  /**
+   * Changes a device setting, and waits for the activity that is rebuilt to match it.
+   *
+   * The wait is for the activity itself. Asking the compose rule to go idle while one activity is
+   * being replaced by the next can leave it polling a screen that is already gone, for good.
+   */
+  private fun changeDevice(expected: (Configuration) -> Boolean, change: () -> Unit) {
+    change()
+    val deadline = SystemClock.uptimeMillis() + 20_000
+    var matchedSince = 0L
+    var last: Activity? = null
+    while (matchedSince == 0L || SystemClock.uptimeMillis() - matchedSince < 1_000) {
+      check(SystemClock.uptimeMillis() < deadline) { "the activity never took on the new setting" }
+      Thread.sleep(100)
+      val current = resumedActivity()?.takeIf { expected(it.resources.configuration) }
+      // A size and a density arrive as two changes, so it has to stay the same one for a while.
+      if (current == null || current !== last) {
+        matchedSince = if (current == null) 0L else SystemClock.uptimeMillis()
+        last = current
+      }
+    }
     composeRule.waitForIdle()
-    Thread.sleep(1_500)
-    composeRule.waitForIdle()
+  }
+
+  private fun resumedActivity(): Activity? {
+    var found: Activity? = null
+    instrumentation.runOnMainSync {
+      found =
+        ActivityLifecycleMonitorRegistry.getInstance()
+          .getActivitiesInStage(Stage.RESUMED)
+          .firstOrNull { it.window.decorView.isLaidOut }
+    }
+    return found
   }
 
   private fun shell(command: String) {
