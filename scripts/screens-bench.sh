@@ -29,9 +29,12 @@ cell() { # variant cell tasks busyDay perDay
     adb shell am force-stop "$pkg"
   fi
 }
-cells="typing fields outline"
+cells="fields"
 for variant in base final; do
   install "$variant"
+  echo "S3B NEWTEST variant=$variant"
+  adb shell am instrument -w -e class com.example.PlanAdaptiveWorkspaceInstrumentedTest#theFilterKeepsEveryLetterWhileTheStoredQueryLagsBehind \
+    "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | grep -v "	at " | cut -c1-300 | head -20
   case $set_ in
   normal) for c in $cells; do cell "$variant" $c 100 15 15; done ;;
   large)

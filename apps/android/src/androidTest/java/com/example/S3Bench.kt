@@ -275,6 +275,9 @@ class S3Bench {
 
   private fun fields() {
     act { click("open_settings") }
+    // Customize starts open and pushes the rest off the screen.
+    act { click("settings_category_customize") }
+    pause()
     act { click("settings_category_connections") }
     pause()
     for (gap in listOf(120L, 60L)) typeInto("notion_db", "idle", gap, null)

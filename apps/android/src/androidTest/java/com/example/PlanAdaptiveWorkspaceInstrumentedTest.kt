@@ -15,12 +15,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import com.example.ui.theme.LocalWindowWidthDp
 import androidx.compose.ui.test.assertWidthIsAtLeast
@@ -308,6 +312,45 @@ class PlanAdaptiveWorkspaceInstrumentedTest {
         bounds.width > bounds.height,
       )
     }
+  }
+
+  /** The stored query answers late here, as it does while a sync holds the database. */
+  @Test
+  fun theFilterKeepsEveryLetterWhileTheStoredQueryLagsBehind() {
+    val sent = mutableListOf<String>()
+    composeRule.setContent {
+      DailyBriefTheme {
+        PlanViewOptionsDialog(
+          visible = true,
+          sort = OutlineSort.MANUAL,
+          grouping = OutlineGrouping.SECTION,
+          hideCompleted = false,
+          query = "",
+          density = UiDensity.Compact,
+          collapsedCount = 0,
+          savedViews = emptyList(),
+          activeViewId = null,
+          onSort = {},
+          onGrouping = {},
+          onHideCompleted = {},
+          onQueryChange = { sent += it },
+          onDensity = {},
+          onExpandAll = {},
+          onApplyView = {},
+          onSaveView = {},
+          onManageViews = {},
+          onDismiss = {},
+        )
+      }
+    }
+
+    val box = composeRule.onNodeWithTag("outline_query").performScrollTo()
+    "review".forEach { letter -> box.performTextInput(letter.toString()) }
+
+    box.assertTextContains("review")
+    composeRule.runOnIdle { assertEquals("review", sent.last()) }
+    composeRule.onNodeWithContentDescription("Clear search").performClick()
+    composeRule.runOnIdle { assertEquals("", sent.last()) }
   }
 
   /**
