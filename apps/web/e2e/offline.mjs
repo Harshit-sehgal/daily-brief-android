@@ -122,12 +122,8 @@ try {
 
   const weak = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   let apiSilent = false;
-  let apiStatus = 200;
-  await weak.route(`${api}/**`, (route) => {
-    if (apiSilent) return undefined;
-    if (apiStatus === 200 || route.request().method() !== "POST") return route.continue();
-    return route.fulfill({ status: apiStatus, json: { error: "try later" }, headers: { "access-control-allow-origin": site, "access-control-allow-credentials": "true" } });
-  });
+  await weak.route(`${api}/**`, (route) => (apiSilent ? undefined : route.continue()));
+  const trouble = (status) => fetch(`${api}/v1/fixture/trouble?status=${status}`, { method: "POST" });
   const open = async (path, heading, inside = weak) => {
     const opened = await inside.newPage();
     await opened.goto(site + path, { waitUntil: "commit", timeout: 10_000 });
@@ -181,7 +177,7 @@ try {
 
     // Nobody behind the proxy, or a sign-in that has lapsed, is not a refusal: the jot is kept.
     for (const [status, words] of [[502, "Written during a restart"], [401, "Written signed out"]]) {
-      apiStatus = status;
+      await trouble(status);
       const { opened: refusing } = await open("/", "This week");
       const itsLine = refusing.getByRole("textbox", { name: "Inbox task title" });
       await itsLine.fill(words);
@@ -192,7 +188,7 @@ try {
       await again.locator("#inbox li", { hasText: words }).waitFor();
       await again.waitForTimeout(1_500); // and still there once the server's own tasks are read
       assert.equal(await again.locator("#inbox li", { hasText: words }).count(), 1, `a jot met by ${status} stays on the page`);
-      apiStatus = 200;
+      await trouble(0);
       await again.reload();
       await again.waitForFunction(() => localStorage.getItem("dailybrief.outbox") === null);
       const sent = await (await fetch(`${api}/v1/tasks`)).json();
