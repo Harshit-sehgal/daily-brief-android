@@ -144,7 +144,7 @@ class PlanCalendarTest {
 
     assertEquals("cal-2", id)
     assertEquals("POST /calendar/v3/calendars/cal-2/events", calls.last())
-    assertNull(GooglePlanCalendar("token", baseUrl).eventIds("gone", 0, hour))
+    assertNull(GooglePlanCalendar("token", baseUrl).events("gone", 0, hour))
   }
 
   @Test
@@ -157,5 +157,151 @@ class PlanCalendarTest {
       }
 
     assertEquals(401, failure.statusCode)
+  }
+
+  /** A Google that remembers: what is in the calendar, and which ids it has ever seen. */
+  private inner class Calendar {
+    val live = linkedMapOf<String, String>()
+    private val seen = mutableSetOf<String>()
+    var refuseNext = 0
+    var refusal = 403 to """{"error":{"errors":[{"domain":"usageLimits","reason":"rateLimitExceeded"}],"code":403}}"""
+    var writeBeforeRefusing = false
+
+    init {
+      responder = { call ->
+        val id = call.substringAfterLast('/')
+        val body = bodies.last()
+        val answer: () -> Pair<Int, String> = {
+          when (call.substringBefore(' ')) {
+            "GET" -> 200 to """{"items":[${live.values.joinToString(",")}]}"""
+            "POST" -> {
+              val new = Regex("\"id\":\"(\\w+)\"").find(body)!!.groupValues[1]
+              if (seen.add(new)) { live[new] = body; 200 to "{}" } else 409 to "{}"
+            }
+            "PUT" -> { live[id] = body; 200 to "{}" }
+            else -> if (live.remove(id) != null) 204 to "" else 410 to ""
+          }
+        }
+        if (refuseNext > 0 && !call.startsWith("GET ")) {
+          refuseNext--
+          if (writeBeforeRefusing) answer()
+          refusal
+        } else {
+          answer()
+        }
+      }
+    }
+
+    val waited = mutableListOf<Long>()
+
+    fun push(vararg plan: PlannedEvent): Map<String, Int> {
+      calls.clear()
+      bodies.clear()
+      PlanCalendarSync.run(GooglePlanCalendar("token", baseUrl) { waited += it }, "cal-1", "UTC", plan.toList(), 0, 100 * hour)
+      return calls.groupingBy { it.substringBefore(' ') }.eachCount()
+    }
+
+    fun times() = live.values.map { Regex("T(\\d\\d):").find(it)!!.groupValues[1].toInt() }.sorted()
+  }
+
+  @Test
+  fun `planning again writes only the blocks that moved, though every block is a new one`() {
+    val google = Calendar()
+    google.push(event("a1", 9), event("a2", 10), event("a3", 11))
+
+    assertEquals(mapOf("GET" to 1), google.push(event("b1", 9), event("b2", 10), event("b3", 11)))
+    // And again from there: a kept event no longer carries the id its block would give it.
+    assertEquals(mapOf("GET" to 1), google.push(event("c1", 9), event("c2", 10), event("c3", 11)))
+    assertEquals(mapOf("GET" to 1, "DELETE" to 1, "POST" to 1), google.push(event("d1", 9), event("d2", 10), event("d3", 14)))
+    assertEquals(listOf(9, 10, 14), google.times())
+    // Undo brings the first blocks back, one of them under an id Google has seen before.
+    google.push(event("a1", 9), event("a2", 10), event("a3", 11))
+    assertEquals(listOf(9, 10, 11), google.times())
+  }
+
+  @Test
+  fun `two blocks that say the same thing keep two events, and one that goes takes one with it`() {
+    val google = Calendar()
+    google.push(event("a1", 9), event("a2", 9))
+    assertEquals(mapOf("GET" to 1), google.push(event("b1", 9), event("b2", 9)))
+    assertEquals(mapOf("GET" to 1, "DELETE" to 1), google.push(event("c1", 9)))
+    assertEquals(mapOf("GET" to 1, "POST" to 1), google.push(event("d1", 9), event("d2", 9)))
+    assertEquals(listOf(9, 9), google.times())
+  }
+
+  @Test
+  fun `only an event of ours that says exactly the same is kept`() {
+    val wanted = event("new", 9)
+    val old = event("old", 9).id
+    fun kept(item: String): Boolean {
+      responder = { call -> if (call.startsWith("GET ")) 200 to """{"items":[$item]}""" else 200 to "{}" }
+      calls.clear()
+      PlanCalendarSync.run(GooglePlanCalendar("token", baseUrl), "cal-1", "UTC", listOf(wanted), 0, 100 * hour)
+      return calls.size == 1
+    }
+    fun item(id: String = old, title: String = wanted.title, start: String = "1970-01-01T09:00:00Z", more: String = "") =
+      """{"id":"$id","summary":"$title","start":{"dateTime":"$start"},"end":{"dateTime":"1970-01-01T10:00:00Z"}$more}"""
+
+    assertTrue(kept(item()))
+    assertTrue("Google answers in the calendar's own zone", kept(item(start = "1970-01-01T14:30:00+05:30")))
+    assertEquals(false, kept(item(title = "Renamed by the reader")))
+    assertEquals(false, kept(item(start = "1970-01-01T08:00:00Z")))
+    assertEquals(false, kept(item(id = "written0by0the0reader")))
+    assertEquals(false, kept(item(more = ""","recurrence":["RRULE:FREQ=DAILY"]""")))
+    assertEquals(false, kept("""{"id":"$old","summary":"${wanted.title}","start":{"date":"1970-01-01"},"end":{"date":"1970-01-02"}}"""))
+  }
+
+  @Test
+  fun `asked to slow down, it waits longer each time and finishes the plan`() {
+    val google = Calendar()
+    google.push(event("a1", 9), event("a2", 10))
+    google.refuseNext = 3
+    google.push(event("b1", 12), event("b2", 13))
+
+    assertEquals(listOf(12, 13), google.times())
+    assertEquals(3, google.waited.size)
+    google.waited.forEachIndexed { i, ms -> assertTrue("wait $i was $ms", ms in (1_000L shl i) until (1_000L shl i) + 1_000) }
+  }
+
+  @Test
+  fun `a call that was carried out and still answered with an error is not carried out twice`() {
+    val google = Calendar()
+    google.push(event("a1", 9))
+    google.refusal = 503 to ""
+    google.writeBeforeRefusing = true
+    google.refuseNext = 1
+    google.push(event("b1", 12)) // the delete
+    google.push(event("b1", 12), event("b2", 13).also { google.refuseNext = 1 }) // the insert
+
+    assertEquals(listOf(12, 13), google.times())
+  }
+
+  @Test
+  fun `it stops asking after a minute, and at once when it is simply not allowed`() {
+    val google = Calendar()
+    google.refuseNext = Int.MAX_VALUE
+    assertThrows(PlanCalendarFailure::class.java) { google.push(event("a1", 9)) }
+    assertTrue(google.waited.sum() in 60_000L..70_000L)
+
+    google.waited.clear()
+    google.refusal = 403 to """{"error":{"errors":[{"reason":"forbidden"}],"code":403}}"""
+    assertThrows(PlanCalendarFailure::class.java) { google.push(event("a1", 9)) }
+    assertEquals(emptyList<Long>(), google.waited)
+  }
+
+  @Test
+  fun `a calendar just made is known before anything is written to it`() {
+    val known = mutableListOf<String>()
+    responder = { call ->
+      when {
+        call == "POST /calendar/v3/calendars" -> 200 to """{"id":"cal-1"}"""
+        call.startsWith("GET ") -> 200 to """{"items":[]}"""
+        else -> 400 to ""
+      }
+    }
+    assertThrows(PlanCalendarFailure::class.java) {
+      PlanCalendarSync.run(GooglePlanCalendar("token", baseUrl), null, "UTC", listOf(event("b1", 9)), 0, 100 * hour, known::add)
+    }
+    assertEquals(listOf("cal-1"), known)
   }
 }

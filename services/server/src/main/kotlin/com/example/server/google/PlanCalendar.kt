@@ -11,11 +11,16 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.OffsetDateTime
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 /** One block of planned work as it appears in the reader's Google Calendar. */
 data class PlannedEvent(val id: String, val title: String, val startMs: Long, val endMs: Long)
+
+/** An event found in the plan calendar. No time means one this app did not write in that shape. */
+data class WrittenEvent(val id: String, val title: String? = null, val startMs: Long? = null, val endMs: Long? = null)
 
 /**
  * What must change in the plan calendar so it shows exactly the plan. Pure, so the rule
@@ -30,6 +35,32 @@ object PlanCalendarDiff {
   fun eventId(blockId: String, startMs: Long, endMs: Long, title: String): String =
     "db" + MessageDigest.getInstance("SHA-1").digest("$blockId|$startMs|$endMs|$title".toByteArray())
       .joinToString("") { "%02x".format(it) }
+
+  private val OWN_ID = Regex("db[0-9a-f]{40}")
+
+  /**
+   * Lets a wanted event keep the one already in the calendar that says the same thing.
+   * Planning again gives every block a new identity, also the ones that did not move, and
+   * by id alone each of those was deleted and written once more: two calls to Google a
+   * block, and a calendar that emptied and filled up again in front of the reader.
+   */
+  fun adopt(desired: List<PlannedEvent>, existing: List<WrittenEvent>): List<PlannedEvent> {
+    val wantedIds = desired.mapTo(HashSet()) { it.id }
+    val existingIds = existing.mapTo(HashSet()) { it.id }
+    val spare =
+      existing
+        .filter { it.id !in wantedIds && OWN_ID.matches(it.id) }
+        .groupByTo(HashMap(), { Triple(it.title, it.startMs?.seconds(), it.endMs?.seconds()) }, { it.id })
+    return desired.map { event ->
+      val same =
+        if (event.id in existingIds) null
+        else spare[Triple(event.title, event.startMs.seconds(), event.endMs.seconds())]?.removeLastOrNull()
+      if (same == null) event else event.copy(id = same)
+    }
+  }
+
+  /** Google keeps no more than whole seconds. */
+  private fun Long.seconds(): Long = Math.floorDiv(this, 1_000L)
 
   fun changes(desired: List<PlannedEvent>, existingIds: Set<String>): Changes {
     val wanted = desired.associateBy { it.id }
@@ -46,8 +77,8 @@ internal class PlanCalendarFailure(val statusCode: Int, message: String) : Illeg
 interface PlanCalendar {
   fun create(timeZone: String): String
 
-  /** Ids of the events in the window, or null when the calendar no longer exists. */
-  fun eventIds(calendarId: String, fromMs: Long, toMs: Long): Set<String>?
+  /** The events in the window, or null when the calendar no longer exists. */
+  fun events(calendarId: String, fromMs: Long, toMs: Long): List<WrittenEvent>?
 
   fun insert(calendarId: String, event: PlannedEvent)
 
@@ -62,15 +93,34 @@ interface PlanCalendar {
 class GooglePlanCalendar(
   private val accessToken: String,
   private val baseUrl: String = "https://www.googleapis.com",
+  private val pause: (Long) -> Unit = Thread::sleep,
 ) : PlanCalendar {
   private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
   private val json = Json { ignoreUnknownKeys = true }
+  private var waits = 0
 
   @Serializable
   private data class Id(val id: String)
 
   @Serializable
-  private data class EventPage(val items: List<Id> = emptyList(), val nextPageToken: String? = null)
+  private data class Moment(val dateTime: String? = null) {
+    fun ms(): Long? = dateTime?.let { runCatching { OffsetDateTime.parse(it).toInstant().toEpochMilli() }.getOrNull() }
+  }
+
+  @Serializable
+  private data class Item(
+    val id: String,
+    val summary: String? = null,
+    val start: Moment? = null,
+    val end: Moment? = null,
+    val recurrence: List<String> = emptyList(),
+  ) {
+    /** One the reader made repeat says more than the plan does, so it is not the same event. */
+    fun written() = if (recurrence.isEmpty()) WrittenEvent(id, summary, start?.ms(), end?.ms()) else WrittenEvent(id)
+  }
+
+  @Serializable
+  private data class EventPage(val items: List<Item> = emptyList(), val nextPageToken: String? = null)
 
   override fun create(timeZone: String): String {
     val body = buildJsonObject {
@@ -78,26 +128,27 @@ class GooglePlanCalendar(
       put("description", "Your planned work, written here by Daily Brief. Changes made here are not read back.")
       put("timeZone", timeZone)
     }
-    val (code, text) = send("POST", "$baseUrl/calendar/v3/calendars", body.toString())
+    // Not after a server error: the calendar may have been made, and a second one would show.
+    val (code, text) = send("POST", "$baseUrl/calendar/v3/calendars", body.toString(), againAfterServerError = false)
     if (code !in 200..299) throw PlanCalendarFailure(code, "creating the plan calendar failed: $code")
     return json.decodeFromString<Id>(text).id
   }
 
-  override fun eventIds(calendarId: String, fromMs: Long, toMs: Long): Set<String>? {
-    val ids = mutableSetOf<String>()
+  override fun events(calendarId: String, fromMs: Long, toMs: Long): List<WrittenEvent>? {
+    val events = mutableListOf<WrittenEvent>()
     var pageToken: String? = null
     do {
       val url =
         "$baseUrl/calendar/v3/calendars/${calendarId.enc()}/events?timeMin=${iso(fromMs)}&timeMax=${iso(toMs)}" +
-          "&showDeleted=false&maxResults=250&fields=items(id),nextPageToken" + (pageToken?.let { "&pageToken=${it.enc()}" } ?: "")
+          "&showDeleted=false&maxResults=250&fields=items(id,summary,start,end,recurrence),nextPageToken" + (pageToken?.let { "&pageToken=${it.enc()}" } ?: "")
       val (code, text) = send("GET", url, null)
       if (code == 404 || code == 410) return null
       if (code !in 200..299) throw PlanCalendarFailure(code, "reading the plan calendar failed: $code")
       val page = json.decodeFromString<EventPage>(text)
-      ids += page.items.map { it.id }
+      events += page.items.map { it.written() }
       pageToken = page.nextPageToken?.takeIf { it.isNotBlank() }
     } while (pageToken != null)
-    return ids
+    return events
   }
 
   override fun insert(calendarId: String, event: PlannedEvent) {
@@ -128,7 +179,26 @@ class GooglePlanCalendar(
     if (code !in 200..299 && code != 404 && code != 410) throw PlanCalendarFailure(code, "removing a plan event failed: $code")
   }
 
-  private fun send(method: String, url: String, body: String?): Pair<Int, String> {
+  /**
+   * One call, made again when Google asks for patience, waiting twice as long each time as
+   * its guide says to. Giving up at the first such answer left the old plan taken down and
+   * the new one half written. Every call here is safe to repeat: an insert that did arrive
+   * answers 409 and is written over, a delete that did answers 410.
+   */
+  private fun send(method: String, url: String, body: String?, againAfterServerError: Boolean = true): Pair<Int, String> {
+    while (true) {
+      val answer = sendOnce(method, url, body)
+      val again = askedToSlowDown(answer) || (againAfterServerError && answer.first in SERVER_TROUBLE)
+      if (!again || waits == MAX_WAITS) return answer
+      pause((1_000L shl waits++) + Random.nextLong(1_000))
+    }
+  }
+
+  /** 403 is also how Google says "not allowed", which waiting does not change. */
+  private fun askedToSlowDown(answer: Pair<Int, String>): Boolean =
+    answer.first == 429 || (answer.first == 403 && RATE_LIMIT.containsMatchIn(answer.second))
+
+  private fun sendOnce(method: String, url: String, body: String?): Pair<Int, String> {
     val request =
       Request.Builder()
         .url(url)
@@ -144,6 +214,11 @@ class GooglePlanCalendar(
 
   companion object {
     const val CALENDAR_NAME = "Daily Brief"
+
+    /** For the whole push, not for each call: about a minute of patience in all. */
+    private const val MAX_WAITS = 6
+    private val SERVER_TROUBLE = setOf(500, 502, 503, 504)
+    private val RATE_LIMIT = Regex("\"(userRateLimitExceeded|rateLimitExceeded)\"")
   }
 }
 
@@ -158,7 +233,8 @@ object FixturePlanCalendar {
 
       override fun create(timeZone: String): String = "fixture-plan-calendar"
 
-      override fun eventIds(calendarId: String, fromMs: Long, toMs: Long): Set<String> = held.keys.toSet()
+      override fun events(calendarId: String, fromMs: Long, toMs: Long): List<WrittenEvent> =
+        held.values.map { WrittenEvent(it.id, it.title, it.startMs, it.endMs) }
 
       override fun insert(calendarId: String, event: PlannedEvent) {
         held[event.id] = event
@@ -172,14 +248,23 @@ object FixturePlanCalendar {
 
 /** Writes the plan to a calendar: creates it when missing, then makes it match. Returns the calendar's id. */
 object PlanCalendarSync {
-  fun run(calendar: PlanCalendar, calendarId: String?, timeZone: String, desired: List<PlannedEvent>, fromMs: Long, toMs: Long): String {
-    var id = calendarId ?: calendar.create(timeZone)
+  fun run(
+    calendar: PlanCalendar,
+    calendarId: String?,
+    timeZone: String,
+    desired: List<PlannedEvent>,
+    fromMs: Long,
+    toMs: Long,
+    created: (String) -> Unit = {},
+  ): String {
+    fun make() = calendar.create(timeZone).also(created)
+    var id = calendarId ?: make()
     // The reader deleted the calendar: make it again rather than fail for ever.
-    val existing = calendar.eventIds(id, fromMs, toMs) ?: run {
-      id = calendar.create(timeZone)
-      emptySet()
+    val existing = calendar.events(id, fromMs, toMs) ?: run {
+      id = make()
+      emptyList()
     }
-    val changes = PlanCalendarDiff.changes(desired, existing)
+    val changes = PlanCalendarDiff.changes(PlanCalendarDiff.adopt(desired, existing), existing.mapTo(HashSet()) { it.id })
     changes.delete.forEach { calendar.delete(id, it) }
     changes.insert.forEach { calendar.insert(id, it) }
     return id

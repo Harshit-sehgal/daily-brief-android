@@ -189,7 +189,14 @@ object Notebook {
     }
     val stored = GoogleAccount.load(config, workspaceId)?.takeIf { GoogleScopes.PLAN_CALENDAR in it.scopes }
       ?: throw GoogleNotConnected("The plan calendar")
-    fun sync(token: String) = PlanCalendarSync.run(GooglePlanCalendar(token), stored.planCalendarId, zone, desired, from, to)
+    var madeId = stored.planCalendarId
+    fun sync(token: String) =
+      PlanCalendarSync.run(GooglePlanCalendar(token), madeId, zone, desired, from, to) { id ->
+        // Kept before the first event goes in: if one fails, the next push must find this
+        // calendar rather than make a second one beside it.
+        madeId = id
+        GoogleAccount.recordPlanCalendar(workspaceId, stored.connectionId, id, stored.planPushedAt)
+      }
     val calendarId =
       try {
         sync(stored.tokens.access_token)
