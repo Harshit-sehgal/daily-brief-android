@@ -1509,6 +1509,16 @@ object PlanStore {
       }
     }
 
+  fun markRun(workspaceId: String, runId: String, status: String) {
+    Db.inTransaction { conn ->
+      conn.execute("UPDATE plan_runs SET status = ? WHERE workspace_id = ? AND id = ?", listOf(status, workspaceId, runId))
+      conn.execute(
+        "UPDATE plan_proposals SET status = ? WHERE workspace_id = ? AND plan_run_id = ?",
+        listOf(status, workspaceId, runId),
+      )
+    }
+  }
+
   /** Somebody else applied or rejected this run between our reading it and writing it. */
   class AlreadyTaken : IllegalStateException("the run was already applied or rejected")
 
@@ -1525,16 +1535,6 @@ object PlanStore {
         listOf(workspaceId, runId),
       )
     if (claimed == 0) throw AlreadyTaken()
-  }
-
-  fun markRun(workspaceId: String, runId: String, status: String) {
-    Db.inTransaction { conn ->
-      conn.execute("UPDATE plan_runs SET status = ? WHERE workspace_id = ? AND id = ?", listOf(status, workspaceId, runId))
-      conn.execute(
-        "UPDATE plan_proposals SET status = ? WHERE workspace_id = ? AND plan_run_id = ?",
-        listOf(status, workspaceId, runId),
-      )
-    }
   }
 
   fun replacementBlocksFor(workspaceId: String, runId: String): List<ScheduledBlockWire> {
