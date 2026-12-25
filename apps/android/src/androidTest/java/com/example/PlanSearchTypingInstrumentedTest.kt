@@ -83,9 +83,11 @@ class PlanSearchTypingInstrumentedTest {
     val keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
     text.forEach { letter ->
       keys.getEvents(charArrayOf(letter)).forEach {
-        instrumentation.uiAutomation.injectInputEvent(it, false)
+        instrumentation.uiAutomation.injectInputEvent(it, true)
       }
-      SystemClock.sleep(90)
+      // The next frame is drawn before the letter can have been to the database and back.
+      composeRule.mainClock.advanceTimeByFrame()
+      SystemClock.sleep(60)
     }
   }
 
