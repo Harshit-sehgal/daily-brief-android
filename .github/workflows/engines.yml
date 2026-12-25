@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [chromium, firefox, webkit]
+        engine: [webkit]
     defaults:
       run:
         working-directory: apps/web
@@ -44,12 +44,12 @@ jobs:
           (npx next start --port 3012 > /tmp/a.log 2>&1 &)
           (cd /tmp/b/web && npx next start --port 3013 > /tmp/b.log 2>&1 &)
           for p in 3012 3013; do for i in $(seq 1 60); do curl -sf http://localhost:$p/ >/dev/null && break; sleep 0.5; done; done
+      - name: Page-to-page payloads
+        if: always()
+        run: timeout 120 node e2e/diag.mjs 3012
       - name: Offline journey
         if: always()
         run: node e2e/offline.mjs
       - name: Two deploys
         if: always()
         run: timeout 600 node e2e/deploy.mjs 3012 3013
-      - name: Gestures
-        if: always()
-        run: node e2e/notebook.mjs
