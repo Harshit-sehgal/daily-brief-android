@@ -21,6 +21,7 @@ import com.example.data.repository.PlanRepository
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -302,39 +303,44 @@ class BriefingAndReminderReceiver : BroadcastReceiver() {
     refreshEventReminders(context, repository, refreshCalendar = true)
   }
 
+  /** Always a rebuild: this is the path that repairs alarms Android dropped. */
   private suspend fun refreshEventReminders(
     context: Context,
     repository: BriefingRepository = BriefingRepository(context),
     refreshCalendar: Boolean = false,
   ) {
-    val now = System.currentTimeMillis()
-    val horizonEnd = ScheduleAnalysis.startOfDayOffset(now, 15)
-    val remindersEnabled =
-      repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull() ?: false
-    val canPost = canPostToChannel(context, CHANNEL_ID_REMINDER)
-    if (remindersEnabled && canPost && refreshCalendar) {
-      val refresh = repository.refreshDeviceCalendar(now, horizonEnd)
-      AlarmScheduler.cancelEventReminders(context, refresh.removedEvents)
+    AlarmScheduler.beginReminderRepair(context)
+    if (refreshCalendar && remindersOn(context, repository)) {
+      try {
+        val now = System.currentTimeMillis()
+        val refresh =
+          repository.refreshDeviceCalendar(now, ScheduleAnalysis.startOfDayOffset(now, 15))
+        AlarmScheduler.cancelEventReminders(context, refresh.removedEvents)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        // The saved events still deserve their reminders.
+        Log.e(TAG, "Could not refresh the calendar before arming reminders", e)
+      }
     }
-    if (remindersEnabled && canPost) {
-      val upcoming = repository.eventsInRangeOnce(now, horizonEnd)
-      AlarmScheduler.replaceEventReminders(
-        context = context,
-        previous = emptyList(),
-        events = upcoming,
-        leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
-        enabled = true,
-      )
-    } else {
-      AlarmScheduler.replaceEventReminders(
-        context = context,
-        previous = emptyList(),
-        events = emptyList(),
-        leadMinutes = 30,
-        enabled = false,
-      )
+    AlarmScheduler.replaceEventReminders(context, rebuild = true) {
+      if (remindersOn(context, repository)) {
+        val now = System.currentTimeMillis()
+        ReminderRequest(
+          events = repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15)),
+          leadMinutes =
+            repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
+          enabled = true,
+        )
+      } else {
+        ReminderRequest(events = emptyList(), leadMinutes = 30, enabled = false)
+      }
     }
   }
+
+  private suspend fun remindersOn(context: Context, repository: BriefingRepository): Boolean =
+    (repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull() ?: false) &&
+      canPostToChannel(context, CHANNEL_ID_REMINDER)
 
   @android.annotation.SuppressLint("MissingPermission")
   private fun notify(

@@ -75,6 +75,7 @@ import com.example.ui.theme.Accents
 import com.example.ui.theme.UiDensity
 import com.example.ui.theme.toViewZoom
 import com.example.receiver.BriefingAndReminderReceiver
+import com.example.receiver.ReminderRequest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -2731,7 +2732,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             return@withLock
           }
           try {
-            rescheduleReminderFor(expectedStored)
+            refreshAllReminders()
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -2849,7 +2850,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
           reportWriteBack(repository.saveEventAndWriteBack(event), verb = "Saved")
           try {
-            rescheduleReminderFor(event)
+            refreshAllReminders()
           } catch (e: CancellationException) {
             throw e
           } catch (e: Exception) {
@@ -2942,7 +2943,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           return@withLock
         }
         try {
-          rescheduleReminderFor(event)
+          refreshAllReminders()
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
@@ -3160,7 +3161,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     viewModelScope.launch {
       repository.writeSetting(SettingKeys.REMINDERS_ENABLED, enabled.toString())
-      refreshAllReminders(forceEnabled = enabled)
+      refreshAllReminders()
     }
   }
 
@@ -3247,7 +3248,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       } else {
         AlarmScheduler.cancelDailyBrief(appContext)
       }
-      refreshAllReminders()
+      // Opening the app is how a person repairs missing reminders, so trust nothing here.
+      refreshAllReminders(rebuild = true)
     }
   }
 
@@ -3316,29 +3318,22 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   // ---- Reminders ----------------------------------------------------------
 
-  private suspend fun rescheduleReminderFor(event: BriefingEvent) {
-    AlarmScheduler.cancelEventReminder(appContext, event.id)
-    // Rebuild the complete reminder set. replaceEventReminders intentionally
-    // clears its durable ledger first, so passing only the edited event here
-    // would silently cancel every other upcoming reminder.
-    refreshAllReminders()
-  }
-
-  private suspend fun refreshAllReminders(forceEnabled: Boolean? = null) {
-    val now = System.currentTimeMillis()
-    val upcoming =
-      repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15))
-    val enabled =
-      (forceEnabled
-        ?: (repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull()
-          ?: false)) && _reminderNotificationsAvailable.value
-    AlarmScheduler.replaceEventReminders(
-      context = appContext,
-      previous = upcoming,
-      events = upcoming,
-      leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
-      enabled = enabled,
-    )
+  /**
+   * Always hands over the complete set, even after one edit: replaceEventReminders cancels whatever
+   * is missing from its list and leaves the unchanged ones alone.
+   */
+  private suspend fun refreshAllReminders(rebuild: Boolean = false) {
+    AlarmScheduler.replaceEventReminders(appContext, rebuild) {
+      val now = System.currentTimeMillis()
+      ReminderRequest(
+        events = repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15)),
+        leadMinutes =
+          repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
+        enabled =
+          (repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull()
+            ?: false) && _reminderNotificationsAvailable.value,
+      )
+    }
   }
 
   private suspend fun persistedBoards(): List<String> =
