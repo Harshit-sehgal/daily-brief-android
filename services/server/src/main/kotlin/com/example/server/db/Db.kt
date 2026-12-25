@@ -14,6 +14,8 @@ import javax.sql.DataSource
  * that decides anything, the database only stores.
  */
 object Db {
+  const val POOL_SIZE = 8
+
   lateinit var dataSource: DataSource
     private set
 
@@ -23,7 +25,7 @@ object Db {
         jdbcUrl = config.databaseUrl
         username = config.databaseUser
         password = config.databasePassword
-        maximumPoolSize = 8
+        maximumPoolSize = POOL_SIZE
         // The reconciliation worker's advisory lock must never be held while the pool starves
         // the rest of the service; 5s is also the worker's own lock_timeout.
         connectionTimeout = 5_000

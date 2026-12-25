@@ -33,6 +33,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -239,19 +240,26 @@ object Notebook {
 
   private fun driveUrl(fileId: String) = "https://drive.google.com/file/d/$fileId/view"
 
-  private fun export(config: Config, workspaceId: String, nowMs: Long): String =
-    Db.dataSource.connection.use { conn ->
-      // The last month of notes: recent enough to be wanted, bounded so the file stays a page.
-      val keyProvider = KeyProviders.from(config)
-      val notes =
+  private fun export(config: Config, workspaceId: String, nowMs: Long): String {
+    // Read before the connection below is taken: it takes one of its own, and enough copies
+    // at once, each holding one and waiting for a second, would empty the pool between them.
+    val zoneId = WorkingScheduleStore.getOrCreateDefault(workspaceId).timeZoneId
+    // The last month of notes: recent enough to be wanted, bounded so the file stays a page.
+    val envelopes =
+      Db.dataSource.connection.use { conn ->
         conn.query(
           "SELECT day, body_ciphertext FROM day_notes WHERE workspace_id = ? ORDER BY day DESC LIMIT 31",
           listOf(workspaceId),
         ) { rs -> rs.getString(1) to rs.getString(2) }
-          .mapNotNull { (day, envelope) ->
-            Envelope.unwrap(keyProvider, workspaceId, "day_note_$day", envelope)
-              ?.let { NotebookExport.NotePage(day, noteJson.decodeFromString<DayNote>(it).text) }
-          }
+      }
+    // Opened with no connection held: each envelope may be a call to KMS.
+    val keyProvider = KeyProviders.from(config)
+    val notes =
+      envelopes.mapNotNull { (day, envelope) ->
+        Envelope.unwrap(keyProvider, workspaceId, "day_note_$day", envelope)
+          ?.let { NotebookExport.NotePage(day, noteJson.decodeFromString<DayNote>(it).text) }
+      }
+    return Db.dataSource.connection.use { conn ->
       val projects =
         conn.query(
           "SELECT id, name FROM projects WHERE workspace_id = ? AND archived_at IS NULL ORDER BY rank, created_at",
@@ -282,8 +290,9 @@ object Notebook {
             "JOIN projects p ON p.id = b.project_id WHERE b.workspace_id = ?",
           listOf(workspaceId),
         ) { rs -> NotebookExport.PlannedBlock(rs.getString(1), rs.getString(2), rs.getLong(3), rs.getLong(4)) }
-      NotebookExport.markdown(nowMs, WorkingScheduleStore.getOrCreateDefault(workspaceId).timeZoneId, pages, blocks, notes)
+      NotebookExport.markdown(nowMs, zoneId, pages, blocks, notes)
     }
+  }
 
   /** Applies an edit to one task; null when the workspace has no such task. */
   internal fun editTask(workspaceId: String, taskId: String, edit: TaskEdit, nowMs: Long): TaskWire? =
@@ -392,6 +401,10 @@ object Notebook {
 private const val MAX_EVENT_RANGE_MS = 93L * 24 * 60 * 60 * 1000
 
 fun Route.notebookRoutes(config: Config, sessions: Sessions) {
+  // Two first copies at once would each find no file, or no calendar, and make one each.
+  val driveTurns = Turns()
+  val planCalendarTurns = Turns()
+
   // The calendar across a span of days. /today answers for one UTC day; a week drawn
   // from it showed commitments on today and blank paper on the other six.
   get("/events") {
@@ -449,7 +462,7 @@ fun Route.notebookRoutes(config: Config, sessions: Sessions) {
   post("/drive/backup") {
     val session = sessions.require(call)
     try {
-      call.respond(Notebook.copyToDrive(config, session.workspaceId))
+      call.respond(driveTurns.of(session.workspaceId).withLock { Notebook.copyToDrive(config, session.workspaceId) })
     } catch (e: GoogleNotConnected) {
       call.respond(HttpStatusCode.Conflict, mapOf("error" to "Your Google Drive is not connected"))
     }
@@ -458,7 +471,7 @@ fun Route.notebookRoutes(config: Config, sessions: Sessions) {
   post("/calendar/push") {
     val session = sessions.require(call)
     try {
-      call.respond(Notebook.pushPlan(config, session.workspaceId))
+      call.respond(planCalendarTurns.of(session.workspaceId).withLock { Notebook.pushPlan(config, session.workspaceId) })
     } catch (e: GoogleNotConnected) {
       call.respond(HttpStatusCode.Conflict, mapOf("error" to "Your plan calendar is not connected"))
     }

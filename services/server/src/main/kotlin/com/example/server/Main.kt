@@ -64,11 +64,12 @@ fun Application.module(config: Config) {
     // through the same authentication provider, but browsers must opt into credentials here.
     allowCredentials = true
   }
+  runHandlersOffTheEventLoop()
   routing {
     // These endpoints intentionally sit outside /v1 and authentication. They are for an
     // orchestrator/load balancer, not for application data. Readiness proves that the pool can
     // execute a trivial query; liveness only proves that the process is accepting requests.
-    get("/health/live") {
+    get(LIVENESS_PATH) {
       call.respond(mapOf("status" to "ok"))
     }
     get("/health/ready") {
