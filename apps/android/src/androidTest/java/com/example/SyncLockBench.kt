@@ -154,11 +154,24 @@ class SyncLockBench {
     val save = compose.onNodeWithTag("editor_save").performScrollTo()
     startSync()
     val t = System.nanoTime()
+    val token = vm.eventEditorCompletion.value
+    var tapped = t
     save.performClick()
-    compose.waitUntil(150_000) {
+    if (net != "none" && vm.eventEditorCompletion.value == token && !vm.eventEditorBusy.value) {
+      // Tell a tap that never reached the button from a save that waits.
+      Thread.sleep(300)
+      out("MISSED bounds=${compose.onNodeWithTag("editor_save").fetchSemanticsNode().boundsInRoot}")
+      inst.uiAutomation.executeShellCommand("screencap -p /data/local/tmp/miss-$variant-$round.png").close()
+      Thread.sleep(1_500)
+      compose.onNodeWithTag("editor_save").performScrollTo()
+      tapped = System.nanoTime()
+      compose.onNodeWithTag("editor_save").performClick()
+      out("SECOND busy=${vm.eventEditorBusy.value} syncing=${vm.isSyncing.value}")
+    }
+    compose.waitUntil(60_000) {
       compose.onAllNodes(hasTestTag("event_editor")).fetchSemanticsNodes().isEmpty()
     }
-    val ms = (System.nanoTime() - t) / 1e6
+    val ms = (System.nanoTime() - tapped) / 1e6
     out("SAMPLE ms=%.1f syncing=${vm.isSyncing.value}".format(Locale.US, ms))
     endSync()
     return ms

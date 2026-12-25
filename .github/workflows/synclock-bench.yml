@@ -73,3 +73,9 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash scripts/synclock-bench.sh apks ${{ matrix.set }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: shots-${{ matrix.api-level }}
+          if-no-files-found: ignore
+          path: shots/

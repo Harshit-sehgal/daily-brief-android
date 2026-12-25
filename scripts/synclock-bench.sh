@@ -21,6 +21,7 @@ cell() { # variant round net cell n
   fi
 }
 round=0
+mkdir -p shots
 for variant in base final final base; do
   round=$((round + 1))
   adb uninstall $pkg >/dev/null 2>&1
@@ -29,6 +30,9 @@ for variant in base final final base; do
   adb shell pm grant $pkg android.permission.READ_CALENDAR
   adb shell pm grant $pkg android.permission.WRITE_CALENDAR
   adb shell cmd package compile -m speed -f "$pkg"
+  cell $variant $round normal uiSave 5
+  cell $variant $round stalled uiSave 3
+  adb pull /data/local/tmp/miss-$variant-$round.png shots/ 2>/dev/null
   for rep in 1 2 3; do
     cell $variant $round none afterMoves 5
     cell $variant $round none afterMoves 12
