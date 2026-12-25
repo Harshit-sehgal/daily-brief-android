@@ -913,13 +913,9 @@ class BriefingRepository(private val context: Context) {
   private suspend fun readSettings(keys: Set<String>): Map<String, String?> =
     keys.sorted().associateWith { key -> settingDao.getSettingSync(key)?.value }
 
-  /** In groups: SQLite before Android 12 refuses a query with more than 999 variables. */
   private suspend fun readEvents(ids: Set<String>): Map<String, BriefingEvent> =
-    ids
-      .sorted()
-      .chunked(EVENT_IDS_PER_QUERY)
-      .flatMap { group -> eventDao.getEventsByIds(group) }
-      .associateBy(BriefingEvent::id)
+    if (ids.isEmpty()) emptyMap()
+    else eventDao.getEventsByIds(ids.sorted()).associateBy(BriefingEvent::id)
 
   private fun catalogSettingKeys(vararg additional: String): Set<String> =
     setOf(
@@ -1202,7 +1198,6 @@ class BriefingRepository(private val context: Context) {
       listOf(EventSource.GOOGLE, EventSource.SAMSUNG, EventSource.DEVICE)
     private const val BRIEF_RETENTION_MS = 60L * 24 * 60 * 60 * 1000
     private const val PLAN_RANK_GAP = 1_000_000L
-    private const val EVENT_IDS_PER_QUERY = 900
 
     /** Older builds stored a different label for the built-in key. */
     fun isBuiltInKeyName(name: String): Boolean =
