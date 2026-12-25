@@ -59,6 +59,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -146,6 +147,10 @@ class R2Bench {
       "bigUndo" -> bigUndo()
       "png" -> png()
       "misc" -> misc()
+      "export" -> export()
+      "pngTail" -> pngTail()
+      "bigHistory" -> bigHistory()
+      "backup" -> backup()
       else -> error("no such cell")
     }
   }
@@ -464,6 +469,100 @@ class R2Bench {
       val old = decode(OldImagePlanExporter.render(pages))
       out("samePixelsAsMain=${mine.contentEquals(old)} pixels=${mine.size}")
     }
+  }
+
+  /** Pressing "Export as image": how long the screen is stuck, and when the picture is ready. */
+  private fun export() {
+    runBlocking {
+      seed(blocks = false)
+      activate()
+    }
+    val scenario = launch()
+    var vm: BriefingViewModel? = null
+    scenario.onActivity { vm = ViewModelProvider(it)[BriefingViewModel::class.java] }
+    val model = vm!!
+    val watching =
+      kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main)
+        .launch { model.planGanttItems.collect {} }
+    waitFor { model.planGanttItems.value.size == n }
+    SystemClock.sleep(4_000)
+    repeat(3) {
+      val ready = AtomicLong(0)
+      val t0 = System.nanoTime()
+      act("export") { model.exportActivePlanPng { ready.set(System.nanoTime()) } }
+      waitFor { ready.get() != 0L }
+      out("exportReady after=%.0fms ok".format(Locale.US, (ready.get() - t0) / 1e6))
+    }
+    watching.cancel()
+  }
+
+  /** Is every row of the plan in the picture? */
+  private fun pngTail() {
+    val png =
+      ImagePlanExporter.render(
+        PdfPlanLayout.pages("Plan", "now", tasks.map { PdfRow(it.title, "45 min") })
+      )
+    @Suppress("DEPRECATION")
+    val decoder =
+      requireNotNull(android.graphics.BitmapRegionDecoder.newInstance(png, 0, png.size, false))
+    var drawn = 0
+    var last = -1
+    for (i in 0 until n) {
+      val y = 160 + 44 * i
+      val part = decoder.decodeRegion(android.graphics.Rect(0, y - 34, 1400, y + 10), null)
+      val pixels = IntArray(part.width * part.height)
+      part.getPixels(pixels, 0, part.width, 0, 0, part.width, part.height)
+      if (pixels.any { it != -1 }) {
+        drawn++
+        last = i
+      }
+      part.recycle()
+    }
+    out("rowsDrawn=$drawn of $n last=$last height=${decoder.height}")
+  }
+
+  /** Moving a project of [n] subtasks from the task editor, then opening the plan. */
+  private fun bigHistory() {
+    runBlocking {
+      seed(blocks = false, notes = "n".repeat(4_000))
+      dao.insertColumn(PlanColumn("${board}_c", board, "Doing", "doing", 1_000L, null, 1, 1))
+      db.openHelper.writableDatabase.execSQL(
+        "UPDATE plan_items SET parentId = ? WHERE id <> ?",
+        arrayOf(item(0).id, item(0).id),
+      )
+      activate()
+    }
+    outcome("moveProject") {
+      runBlocking {
+        val first = requireNotNull(dao.getItem(item(0).id))
+        plans.saveItemWithUndo(
+          com.example.data.repository.PlanItemInput(
+            id = first.id, boardId = board, columnId = "${board}_c", title = first.title,
+            notes = first.notes.orEmpty(), effortMinutes = first.effortMinutes,
+          )
+        )
+        "moved"
+      }
+    }
+    db.openHelper.readableDatabase
+      .query("SELECT length(beforeJson) + length(afterJson) FROM plan_mutations")
+      .use { c -> if (c.moveToFirst()) out("rowBytes=${c.getLong(0)}") }
+    outcome("history") { runBlocking { "${plans.observeMutationHistory(board, 30).first().size}" } }
+    val scenario = launch()
+    SystemClock.sleep(8_000)
+    scenario.onActivity { out("app survived opening the plan") }
+  }
+
+  /** Can a backup be read again by the phone that just wrote it? */
+  private fun backup() {
+    runBlocking { seed(blocks = true) }
+    val manager = BackupManager(ctx)
+    var bytes = ByteArray(0)
+    outcome("backupWrite") {
+      bytes = manager.exportBackup()
+      "bytes=${bytes.size}"
+    }
+    outcome("backupRead") { "${manager.previewBackup(bytes)}".take(80) }
   }
 
   private fun decode(png: ByteArray): IntArray {

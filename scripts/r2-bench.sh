@@ -23,6 +23,7 @@ cell() { # variant cell n
     -e n "$3" -e cell "$2" -e variant "$1" \
     "$pkg.test/androidx.test.runner.AndroidJUnitRunner" > /tmp/instrument.txt 2>&1
   adb logcat -d -s R2:I | grep -o 'R2B .*' || true
+  adb logcat -d | grep -A14 'Could not decrypt backup' | cut -c1-220 | head -16
   if ! grep -q '^OK' /tmp/instrument.txt; then
     echo "R2B CELL_FAILED variant=$1 cell=$2 n=$3"
     head -c 900 /tmp/instrument.txt
@@ -57,6 +58,23 @@ data)
   done
   install base
   for n in 1000 5000; do cell base misc $n; done
+  ;;
+uibase)
+  # What the first run was cut off before: the second pass over main's code.
+  install base
+  for n in 200 1000 2500 5000; do
+    for c in parent depPicker depRows unplanned compare; do cell base $c $n; done
+  done
+  ;;
+extra)
+  for variant in base final final base; do
+    install $variant
+    for n in 200 1000 2000; do cell $variant export $n; done
+    for n in 1000 1500 2000; do cell $variant pngTail $n; done
+    for n in 100 400; do cell $variant bigHistory $n; done
+  done
+  install base
+  for n in 20 100 250 500 1000; do cell base backup $n; done
   ;;
 start)
   adb install -r "$apks/release/app.apk"

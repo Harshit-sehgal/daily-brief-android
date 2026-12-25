@@ -55,8 +55,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [24, 36]
-        set: [ui, data, start]
+        include:
+          - { api-level: 24, set: uibase }
+          - { api-level: 24, set: extra }
+          - { api-level: 36, set: extra }
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
