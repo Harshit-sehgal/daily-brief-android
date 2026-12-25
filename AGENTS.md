@@ -202,8 +202,17 @@ for anything new. Date arithmetic especially: it is where midnight, DST and
   stale times over an edit the user just made. Provider I/O sits inside that lock
   on purpose; keep network calls bounded by timeouts.
 - **Alarm work is off the main thread.** Every `AlarmScheduler` entry point
-  suspends — laying down a horizon is a ledger read, a binder call per event and
+  suspends — laying down a horizon is a ledger read, several binder calls per event and
   a ledger write.
+- **What is armed is remembered in memory, never on disk.** An event edit re-arms only the
+  reminders `EventReminderPolicy` says changed; `ArmedReminders` owns the memory and has no Android
+  in it, so `ArmedRemindersTest` can hold it to a full rebuild through random edits, faults and
+  clock changes. A saved "armed" claim would outlive its alarm (a reboot or force-stop drops both
+  the alarm and the process) and the reminder would be missed, so the saved ledger only lists ids to
+  cancel. Every path that repairs alarms calls `beginReminderRepair` before anything that can fail
+  and passes `rebuild = true`. Events and settings are read inside the scheduler's lock, or a slow
+  caller could put back what a newer edit changed. Anything new the notification shows belongs in
+  `ReminderSpec`.
 - **Room schema changes need a migration**, not a wipe: saved integrations, keys
   and boards have to survive. Bump the version, add a `Migration`, and let the
   exported schema in `apps/android/schemas/` update.
