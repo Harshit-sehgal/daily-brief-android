@@ -5,6 +5,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -108,10 +109,11 @@ class ScheduleMapLargePlanInstrumentedTest {
     }
     composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.ganttRangeDays.value == 7 }
 
-    // The Inbox heading is row 0, so the last task's row index is the number of tasks.
+    // The Inbox heading is row 0, so the last task's row index is the number of tasks. The zoom
+    // kept the days under the fingers, which are not today's, so the row is found by its label.
     rows.performScrollToIndex(TASKS)
-    composeRule.waitUntil(timeoutMillis = 15_000) { shows(TASKS) }
-    composeRule.onNode(bar(TASKS)).assertIsDisplayed()
+    composeRule.waitUntilExactlyOneExists(hasText(title(TASKS)), timeoutMillis = 15_000)
+    composeRule.onNodeWithText(title(TASKS)).assertIsDisplayed()
   }
 
   private fun bar(number: Int) =
