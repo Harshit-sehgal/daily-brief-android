@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -13,8 +13,10 @@ import {
 
 import { MinimumTouchTarget, Radius, Space } from "@/constants/palette";
 import { C } from "@/constants/theme";
-import { ApiError, client, savedSession } from "@/lib/api";
-import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks } from "@/lib/planner-contract";
+import { useSessionVersion } from "@/hooks/use-session-version";
+import { ApiError, client, mayHaveLanded, savedSession, weekStart } from "@/lib/api";
+import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks, withTask } from "@/lib/planner-contract";
+import { savedThenFresh } from "@/lib/saved-first";
 import type {
   Board,
   CapacityResponse,
@@ -30,13 +32,6 @@ import type {
 
 const DAY = 86_400_000;
 const WEEK_MS = 7 * DAY;
-
-/** Monday 00:00 UTC of the current week, for the portfolio strip's bar positions. */
-function weekStart(): number {
-  const now = new Date();
-  const daysSinceMonday = (now.getUTCDay() + 6) % 7;
-  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - daysSinceMonday * DAY;
-}
 
 /** A block's place on the week axis, as percentages. Clamped into the visible
  *  week and given a floor width, so a short block at the week's edge stays a
@@ -65,18 +60,29 @@ function newTaskId(): string {
   return `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function defaultProject(projects: Project[]): string | null {
+  return projects.find((p) => p.isDefault)?.id ?? projects[0]?.id ?? null;
+}
+
+/** Keyed by the session: the tab stays mounted through a sign-out, and nothing one account saw
+ *  or half-finished here belongs in front of the next. */
 export default function PlannerScreen() {
+  return <Planner key={useSessionVersion()} />;
+}
+
+function Planner() {
   const router = useRouter();
   const [session, setSession] = useState<{ token: string; workspaceId: string } | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [tasks, setTasks] = useState<Task[] | null>(null);
   const [schedule, setSchedule] = useState<WorkSchedule | null>(null);
-  const [board, setBoard] = useState<Board | null>(null);
+  const [loadedBoard, setBoard] = useState<Board | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [run, setRun] = useState<PlanRun | null>(null);
   const [isPreview, setIsPreview] = useState(false);
   const [entryId, setEntryId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
+  const [pending, setPending] = useState<Task[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
@@ -87,55 +93,135 @@ export default function PlannerScreen() {
   const [capacity, setCapacity] = useState<CapacityResponse | null>(null);
   const [capacityBusy, setCapacityBusy] = useState(false);
 
-  const loadBoard = useCallback(async (projectId: string) => {
-    const cached = await client.boardCached(projectId);
-    setBoard(cached.data);
-    return cached.stale;
+  // Which project the reader is on, readable from a request that started before they moved.
+  const selected = useRef<string | null>(null);
+  const shownBoard = useRef<string | null>(null);
+  const latestRefresh = useRef(0);
+  // An add nobody answered. The same words sent again reuse its id, which the server treats as
+  // the same task, so a reply lost on the way cannot turn into a second copy.
+  const unanswered = useRef<{ task: Task; notice: string } | null>(null);
+
+  // Until the chosen project's own board is here, the last project's must not stand in for it:
+  // its tasks would sit under the wrong name and an added task would get a stage from it.
+  const board = loadedBoard?.project.id === selectedId ? loadedBoard : null;
+
+  const select = useCallback((id: string | null) => {
+    selected.current = id;
+    setSelectedId(id);
   }, []);
 
+  /** A slow answer for a project the reader has since left must not replace the one they are on. */
+  const showBoard = useCallback((projectId: string, next: Board) => {
+    if (selected.current !== projectId) return;
+    shownBoard.current = projectId;
+    setBoard(next);
+    const waiting = unanswered.current;
+    if (waiting && next.tasks.some((t) => t.id === waiting.task.id)) {
+      // It had been saved after all, so the words and the warning have nothing left to do.
+      unanswered.current = null;
+      setTitle((current) => (current.trim() === waiting.task.title ? "" : current));
+      setError((current) => (current === waiting.notice ? null : current));
+    }
+  }, []);
+
+  const loadBoard = useCallback(
+    async (projectId: string) => {
+      const cached = await savedThenFresh(
+        () => (shownBoard.current === projectId ? Promise.resolve(null) : client.boardSaved(projectId)),
+        () => client.boardCached(projectId),
+        (copy) => showBoard(projectId, copy),
+      );
+      showBoard(projectId, cached.data);
+      return cached.stale;
+    },
+    [showBoard],
+  );
+
   const refresh = useCallback(async () => {
-    const s = await savedSession();
+    // Coming back to the tab starts a second load beside a slow first one. Only the last one
+    // started may say whether the page is offline or in error.
+    const turn = ++latestRefresh.current;
+    const isLatest = () => turn === latestRefresh.current;
+    let s: Awaited<ReturnType<typeof savedSession>>;
+    try {
+      s = await savedSession();
+    } catch {
+      setError("This device would not open the saved sign-in. Close the app and try again.");
+      return;
+    }
     if (!s) {
       router.replace("/");
       return;
     }
     setSession(s);
+    // None of these reads needs another's answer, and on a phone every wait is a round trip,
+    // so they leave together.
+    const projectList = client.listProjectsCached();
+    const planning = Promise.all([
+      projectList,
+      client.listTasksCached(),
+      client.planningSettingsCached(),
+    ]);
+    const blocks = client.planBlocks();
+    const strip = client.portfolioCached();
+    // Each is awaited below; this only keeps an early failure from being reported as unhandled.
+    for (const read of [projectList, planning, blocks, strip]) read.catch(() => undefined);
     try {
-      const [ps, workspaceTasks, planningSettings] = await Promise.all([
-        client.listProjectsCached(),
-        client.listTasksCached(),
-        client.planningSettingsCached(),
-      ]);
+      // On the first open, show the pages this device kept. The task set, the schedule and
+      // the blocks deliberately do not come from there: Plan stays off until they are read.
+      if (selected.current === null) {
+        const [keptProjects, keptStrip] = await Promise.all([client.projectsSaved(), client.portfolioSaved()]);
+        if (keptProjects) {
+          setProjects(keptProjects);
+          select(defaultProject(keptProjects));
+          setPortfolio(keptStrip);
+        }
+      }
+      // Nothing kept: the board needs only the project list, not the larger reads beside it.
+      if (selected.current === null) {
+        const first = await projectList;
+        setProjects(first.data);
+        select(defaultProject(first.data));
+      }
+      const early = selected.current;
+      const earlyBoard = early ? loadBoard(early) : null;
+      earlyBoard?.catch(() => undefined);
+
+      const [ps, workspaceTasks, planningSettings] = await planning;
       setProjects(ps.data);
       setTasks(workspaceTasks.data);
       setSchedule(planningSettings.data);
-      const first = ps.data.find((p) => p.isDefault)?.id ?? ps.data[0]?.id ?? null;
-      setSelectedId((current) => (current && ps.data.some((p) => p.id === current) ? current : first));
+      const current = selected.current;
+      const open = current && ps.data.some((p) => p.id === current) ? current : defaultProject(ps.data);
+      if (open !== current) select(open);
       let staleNow = ps.stale || workspaceTasks.stale || planningSettings.stale;
-      if (first) staleNow = (await loadBoard(first)) || staleNow;
+      if (open) staleNow = (await (open === early && earlyBoard ? earlyBoard : loadBoard(open))) || staleNow;
       try {
-        setPlanBlocks(await client.planBlocks());
-        setPlanBlocksFresh(true);
+        const fresh = await blocks;
+        if (isLatest()) {
+          setPlanBlocks(fresh);
+          setPlanBlocksFresh(true);
+        }
       } catch (e) {
         // A missing/stale block snapshot must never be used for a server Apply. Keep
         // the last in-memory snapshot for local preview, but mark it non-authoritative.
         if (e instanceof ApiError && e.status < 500) throw e;
-        setPlanBlocksFresh(false);
+        if (isLatest()) setPlanBlocksFresh(false);
         staleNow = true;
       }
       // The strip is a view, not a control: a portfolio failure must not blank the board.
       try {
-        const portfolio = await client.portfolioCached();
+        const portfolio = await strip;
         setPortfolio(portfolio.data);
         staleNow = portfolio.stale || staleNow;
       } catch {
-        setPortfolio(null);
+        if (isLatest()) setPortfolio(null);
       }
-      setStale(staleNow);
+      if (isLatest()) setStale(staleNow);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load failed");
+      if (isLatest()) setError(e instanceof Error ? e.message : "load failed");
     }
-  }, [router, loadBoard]);
+  }, [router, loadBoard, select]);
 
   useFocusEffect(
     useCallback(() => {
@@ -143,28 +229,60 @@ export default function PlannerScreen() {
     }, [refresh]),
   );
 
+  /** The row appears as it is typed, marked "saving…" until the server has it. A refusal takes
+   *  the row away and puts the words back in the box, so nothing pretends to be saved. No
+   *  answer at all does the same, but says the task may be there and looks for it. */
   async function addTask() {
-    if (!title.trim() || !selectedId) return;
+    // The board says which stage a new task belongs in; without one it would be saved unseen.
+    if (!title.trim() || !selectedId || !board || busy) return;
+    const projectId = selectedId;
+    const words = title.trim();
+    const earlier = unanswered.current?.task;
+    const task: Task = {
+      id: earlier && earlier.title === words && earlier.boardId === projectId ? earlier.id : newTaskId(),
+      boardId: projectId,
+      columnId: board.stages[0]?.id ?? null,
+      title: words,
+      rank: board.tasks.length + pending.length + 1,
+    };
+    setTitle("");
+    setPending((rows) => [...rows, task]);
     setBusy(true);
     setError(null);
     try {
-      await client.addProjectTask(selectedId, {
-        id: newTaskId(),
-        boardId: selectedId,
-        columnId: board?.stages[0]?.id ?? null,
-        title: title.trim(),
-        rank: (board?.tasks.length ?? 0) + 1,
-      });
-      setTitle("");
-      await loadBoard(selectedId);
-      try {
-        const workspaceTasks = await client.listTasksCached();
-        setTasks(workspaceTasks.data);
-        setStale((current) => current || workspaceTasks.stale);
-      } catch {
-        // The board refresh above is enough to show the newly-created task; the next
-        // successful workspace read will restore the planning set.
+      await client.addProjectTask(projectId, task);
+    } catch (e) {
+      setPending((rows) => rows.filter((row) => row.id !== task.id));
+      // Words typed while this one was on its way are the reader's newer thought.
+      setTitle((current) => current || task.title);
+      setBusy(false);
+      if (!mayHaveLanded(e)) {
+        setError(e instanceof Error ? e.message : "add failed");
+        return;
       }
+      const notice = `The server did not answer, so “${task.title}” may or may not be saved. Adding it again will not make a second copy.`;
+      unanswered.current = { task, notice };
+      setError(notice);
+      // Reading is safe to repeat where adding is not. Finding the task clears the notice.
+      loadBoard(projectId).catch(() => undefined);
+      return;
+    }
+    if (unanswered.current?.task.id === task.id) unanswered.current = null;
+    setPending((rows) => rows.filter((row) => row.id !== task.id));
+    setBoard((current) => withTask(current, projectId, task));
+    try {
+      const [nextBoard, workspaceTasks] = await Promise.allSettled([
+        client.boardCached(projectId),
+        client.listTasksCached(),
+      ]);
+      // A kept copy predates this task, so it must not replace the board that shows it.
+      if (nextBoard.status === "fulfilled" && !nextBoard.value.stale) showBoard(projectId, nextBoard.value.data);
+      if (workspaceTasks.status === "fulfilled") {
+        setTasks(workspaceTasks.value.data);
+        setStale((current) => current || workspaceTasks.value.stale);
+      }
+      // Without a task set the next successful workspace read restores the planning set.
+      if (nextBoard.status === "rejected") throw nextBoard.reason;
     } catch (e) {
       setError(e instanceof Error ? e.message : "add failed");
     } finally {
@@ -173,14 +291,15 @@ export default function PlannerScreen() {
   }
 
   async function selectProject(id: string) {
-    setSelectedId(id);
+    select(id);
     setRun(null);
     setError(null);
     try {
       const staleBoard = await loadBoard(id);
-      setStale(staleBoard || !planBlocksFresh);
+      if (selected.current === id) setStale(staleBoard || !planBlocksFresh);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load failed");
+      // A project the reader has already left has nothing to report.
+      if (selected.current === id) setError(e instanceof Error ? e.message : "load failed");
     }
   }
 
@@ -317,7 +436,15 @@ export default function PlannerScreen() {
         setStale(true);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "apply failed");
+      if (!mayHaveLanded(e)) {
+        setError(e instanceof Error ? e.message : "apply failed");
+        return;
+      }
+      // Applying one run twice can place its blocks twice, so the button goes away. Planning
+      // again reads the week first and works from whatever is there.
+      setRun(null);
+      setPlanBlocksFresh(false);
+      setError("The server did not answer, so this plan may or may not be on your week. Plan again to see.");
     } finally {
       setBusy(false);
     }
@@ -350,6 +477,7 @@ export default function PlannerScreen() {
     return (
       <View style={styles.center}>
         <ActivityIndicator />
+        {error ? <Text style={styles.error}>{error}</Text> : null}
       </View>
     );
   }
@@ -371,64 +499,15 @@ export default function PlannerScreen() {
         ))}
       </ScrollView>
 
-      {board && board.tasks.length === 0 ? <Text style={styles.empty}>No tasks yet</Text> : null}
+      {board && board.tasks.length === 0 && pending.length === 0 ? <Text style={styles.empty}>No tasks yet</Text> : null}
       {stale ? (
         <Text style={styles.stale}>Offline — showing saved data. Plan, Apply and edits need the server.</Text>
       ) : null}
-      {board
-        ? board.stages.map((stage) => {
-            const stageTasks = board.tasks.filter((t) => (t.columnId ?? null) === stage.id);
-            if (stageTasks.length === 0) return null;
-            return (
-              <View key={stage.id}>
-                <Text style={styles.stageTitle}>{stage.name}</Text>
-                {stageTasks.map((t) => (
-                  <View key={t.id} style={styles.taskRow}>
-                    <Text style={styles.taskTitle}>{t.title}</Text>
-                    <Text style={styles.taskMeta}>
-                      {t.effortMinutes != null ? `${t.effortMinutes}m` : "no estimate"}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            );
-          })
-        : null}
+      {board ? <BoardTasks board={board} pending={pending} /> : null}
 
-      {portfolio ? (
-        <View style={styles.portfolio}>
-          <Text style={styles.sectionTitle}>This week</Text>
-          {portfolio.rows
-            .filter((r) => r.weekBlocks.length > 0)
-            .map((r) => (
-              <View key={r.projectId} style={styles.portfolioRow}>
-                <Text numberOfLines={1} style={styles.portfolioLabel}>
-                  {r.projectName}
-                </Text>
-                <View style={styles.portfolioStrip}>
-                  {r.weekBlocks.map((b) => {
-                    const { left, width } = barSpan(b.startAt, b.endAt);
-                    return (
-                      <View
-                        key={`${b.itemId}-${b.startAt}`}
-                        style={[styles.portfolioBar, { left: `${left}%`, width: `${width}%` }]}
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          <Text style={styles.portfolioNote}>{portfolio.note}</Text>
-        </View>
-      ) : null}
+      {portfolio ? <PortfolioWeek portfolio={portfolio} /> : null}
 
-      {portfolio && board ? (
-        <WeekGantt
-          tasks={board.tasks}
-          blocks={portfolio.rows.find((r) => r.projectId === selectedId)?.weekBlocks ?? []}
-          projectName={portfolio.rows.find((r) => r.projectId === selectedId)?.projectName ?? "This project"}
-        />
-      ) : null}
+      {portfolio && board ? <WeekGantt tasks={board.tasks} portfolio={portfolio} projectId={selectedId} /> : null}
 
       <View style={styles.addRow}>
         <TextInput
@@ -440,7 +519,7 @@ export default function PlannerScreen() {
           onSubmitEditing={addTask}
           editable={!!selectedId}
         />
-        <Pressable style={styles.addButton} onPress={addTask} disabled={busy || !selectedId}>
+        <Pressable style={styles.addButton} onPress={addTask} disabled={busy || !board}>
           <Text style={styles.addButtonText}>Add</Text>
         </Pressable>
       </View>
@@ -451,7 +530,13 @@ export default function PlannerScreen() {
         disabled={busy || (tasks?.length ?? 0) === 0}
       >
         <Text style={styles.primaryText}>
-          {busy ? "Planning…" : planBlocksFresh && planBlocks.length > 0 ? "Replan my week" : "Plan my week"}
+          {busy
+            ? "Planning…"
+            : board && tasks === null && !error
+              ? "Updating…"
+              : planBlocksFresh && planBlocks.length > 0
+                ? "Replan my week"
+                : "Plan my week"}
         </Text>
       </Pressable>
 
@@ -464,28 +549,7 @@ export default function PlannerScreen() {
       {run ? (
         <View style={styles.proposal}>
           <Text style={styles.sectionTitle}>Proposal</Text>
-          {run.result.proposals.map((p) => {
-            const task = tasks?.find((t) => t.id === p.itemId) ?? board?.tasks.find((t) => t.id === p.itemId);
-            return (
-              <View key={p.itemId} style={styles.card}>
-                <Text style={styles.cardTime}>
-                  {formatTime(p.startAt)}–{formatTime(p.endAt)}
-                </Text>
-                <View style={styles.cardBody}>
-                  <Text style={styles.cardTitle}>{task?.title ?? p.itemId}</Text>
-                  <Text style={styles.cardReason}>{p.reason}</Text>
-                </View>
-              </View>
-            );
-          })}
-          {run.result.unplaced.map((u) => {
-            const task = tasks?.find((t) => t.id === u.itemId) ?? board?.tasks.find((t) => t.id === u.itemId);
-            return (
-              <Text key={u.itemId} style={styles.unplaced}>
-                {task?.title ?? u.itemId}: {u.reason}
-              </Text>
-            );
-          })}
+          <ProposalRows run={run} tasks={tasks} boardTasks={board?.tasks ?? null} />
           <Text style={styles.health}>{run.result.health.assessment}</Text>
           <View style={styles.proposalActions}>
             {!isPreview ? (
@@ -529,7 +593,7 @@ export default function PlannerScreen() {
           <Pressable
             style={styles.capacityButton}
             onPress={askCapacity}
-            disabled={capacityBusy || (board?.tasks.length ?? 0) === 0}
+            disabled={capacityBusy || tasks === null || (board?.tasks.length ?? 0) === 0}
           >
             <Text style={styles.capacityButtonText}>{capacityBusy ? "Checking…" : "Check"}</Text>
           </Pressable>
@@ -559,10 +623,125 @@ export default function PlannerScreen() {
   );
 }
 
+/*
+ * The lists below are memoised, and the rows take only the words they print. The screen holds
+ * the add box's text, so without this one letter typed redrew every task, bar and proposal,
+ * and a server answer identical to the kept copy redrew them all again.
+ */
+
+const TaskRow = memo(function TaskRow({ title, meta }: { title: string; meta: string }) {
+  return (
+    <View style={styles.taskRow}>
+      <Text style={styles.taskTitle}>{title}</Text>
+      <Text style={styles.taskMeta}>{meta}</Text>
+    </View>
+  );
+});
+
+const BoardTasks = memo(function BoardTasks({ board, pending }: { board: Board; pending: Task[] }) {
+  return board.stages.map((stage) => {
+    const inStage = (t: Task) => (t.columnId ?? null) === stage.id;
+    const stageTasks = board.tasks.filter(inStage);
+    // A read can bring a task back before the answer to its own add does.
+    const saving = pending.filter(
+      (t) => t.boardId === board.project.id && inStage(t) && !board.tasks.some((kept) => kept.id === t.id),
+    );
+    if (stageTasks.length + saving.length === 0) return null;
+    return (
+      <View key={stage.id}>
+        <Text style={styles.stageTitle}>{stage.name}</Text>
+        {stageTasks.map((t) => (
+          <TaskRow
+            key={t.id}
+            title={t.title}
+            meta={t.effortMinutes != null ? `${t.effortMinutes}m` : "no estimate"}
+          />
+        ))}
+        {saving.map((t) => (
+          <TaskRow key={t.id} title={t.title} meta="saving…" />
+        ))}
+      </View>
+    );
+  });
+});
+
+const PortfolioWeek = memo(function PortfolioWeek({ portfolio }: { portfolio: PortfolioResponse }) {
+  return (
+    <View style={styles.portfolio}>
+      <Text style={styles.sectionTitle}>This week</Text>
+      {portfolio.rows
+        .filter((r) => r.weekBlocks.length > 0)
+        .map((r) => (
+          <View key={r.projectId} style={styles.portfolioRow}>
+            <Text numberOfLines={1} style={styles.portfolioLabel}>
+              {r.projectName}
+            </Text>
+            <View style={styles.portfolioStrip}>
+              {r.weekBlocks.map((b) => {
+                const { left, width } = barSpan(b.startAt, b.endAt);
+                return (
+                  <View
+                    key={`${b.itemId}-${b.startAt}`}
+                    style={[styles.portfolioBar, { left: `${left}%`, width: `${width}%` }]}
+                  />
+                );
+              })}
+            </View>
+          </View>
+        ))}
+      <Text style={styles.portfolioNote}>{portfolio.note}</Text>
+    </View>
+  );
+});
+
+const ProposalRows = memo(function ProposalRows({
+  run,
+  tasks,
+  boardTasks,
+}: {
+  run: PlanRun;
+  tasks: Task[] | null;
+  boardTasks: Task[] | null;
+}) {
+  // The workspace's own set is written last, so it wins where both name a task.
+  const titles = new Map([...(boardTasks ?? []), ...(tasks ?? [])].map((t) => [t.id, t.title]));
+  return (
+    <>
+      {run.result.proposals.map((p) => (
+        <View key={p.itemId} style={styles.card}>
+          <Text style={styles.cardTime}>
+            {formatTime(p.startAt)}–{formatTime(p.endAt)}
+          </Text>
+          <View style={styles.cardBody}>
+            <Text style={styles.cardTitle}>{titles.get(p.itemId) ?? p.itemId}</Text>
+            <Text style={styles.cardReason}>{p.reason}</Text>
+          </View>
+        </View>
+      ))}
+      {run.result.unplaced.map((u) => (
+        <Text key={u.itemId} style={styles.unplaced}>
+          {titles.get(u.itemId) ?? u.itemId}: {u.reason}
+        </Text>
+      ))}
+    </>
+  );
+});
+
 /** A week Gantt for the selected project: one row per task, bars placed across the week by
  *  the portfolio's weekBlocks, joined to task titles from the board. A view only — nothing
  *  here writes; a portfolio failure leaves it absent. */
-function WeekGantt({ tasks, blocks, projectName }: { tasks: Task[]; blocks: PortfolioResponse["rows"][number]["weekBlocks"]; projectName: string }) {
+const WeekGantt = memo(function WeekGantt({
+  tasks,
+  portfolio,
+  projectId,
+}: {
+  tasks: Task[];
+  portfolio: PortfolioResponse;
+  projectId: string | null;
+}) {
+  const row = portfolio.rows.find((r) => r.projectId === projectId);
+  const blocks = row?.weekBlocks ?? [];
+  const projectName = row?.projectName ?? "This project";
   const weekLabels = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
   const byTask = new Map<string, typeof blocks>();
   for (const b of blocks) {
@@ -602,7 +781,7 @@ function WeekGantt({ tasks, blocks, projectName }: { tasks: Task[]; blocks: Port
       ))}
     </View>
   );
-}
+});
 
 function formatTime(epochMs: number): string {
   const d = new Date(epochMs);

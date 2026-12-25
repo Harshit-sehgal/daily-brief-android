@@ -61,4 +61,19 @@ describe("offline cache adapter", () => {
     const reloaded = await loadCache();
     await expect(reloaded.readCache("today-workspace-a")).resolves.toBeNull();
   });
+
+  it("prefers what this session saw over an older page a full disk would not replace", async () => {
+    vi.useFakeTimers({ now: 1_000 });
+    const cache = await loadCache();
+    await cache.writeCache("today-workspace-a", { revision: 1 });
+    vi.setSystemTime(2_000);
+    const setItem = localStorage.setItem;
+    localStorage.setItem = () => {
+      throw new Error("storage full");
+    };
+    await cache.writeCache("today-workspace-a", { revision: 2 });
+    localStorage.setItem = setItem;
+    vi.useRealTimers();
+    await expect(cache.readCache("today-workspace-a")).resolves.toMatchObject({ payload: { revision: 2 } });
+  });
 });
