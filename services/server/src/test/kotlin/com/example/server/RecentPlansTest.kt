@@ -21,7 +21,7 @@ class RecentPlansTest {
     repeat(5_000) { recent.getOrPut("plan-$it") { plan(100) } }
 
     assertTrue("kept ${held.size} plans", held.values.sumOf { 1 + it.proposals.size } <= RecentPlans.MAX_LINES)
-    assertTrue("the last ones are still there", (4_900 until 5_000).all { "plan-$it" in held })
+    assertTrue("the last ones are still there", (4_900 until 5_000).all { "plan-$it" in held.keys })
   }
 
   @Test
