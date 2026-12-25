@@ -1,0 +1,45 @@
+name: Offline loop (measurement only)
+on: push
+permissions:
+  contents: read
+jobs:
+  loop:
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: [together, webshell]
+        part: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: claude/project-thread-c9t4ig-${{ matrix.branch }}
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm, cache-dependency-path: apps/web/package-lock.json }
+      - run: npm ci && npx playwright install --with-deps webkit && npm run build
+        working-directory: apps/web
+        env: { NEXT_PUBLIC_FIXTURE: "1", NEXT_PUBLIC_API_BASE: "http://localhost:8097" }
+      - working-directory: apps/web
+        env: { DAILYBRIEF_WEB_BASE: "http://localhost:3012", DAILYBRIEF_BROWSER: webkit }
+        run: |
+          python3 - <<'P'
+          p='e2e/offline.mjs'; s=open(p).read()
+          a='  await page.getByRole("heading", { name: "This week" }).waitFor();\n  await page.getByText("Renew the domain").waitFor(); // last'
+          assert s.count(a)==1
+          s=s.replace(a,'''  await page.getByRole("heading", { name: "This week" }).waitFor().catch(async (e) => {
+              console.log("DUMP", page.url(), JSON.stringify(logs), JSON.stringify(await page.evaluate(async () => ({ text: document.body?.innerText.slice(0, 600), html: document.documentElement.outerHTML.length, scripts: [...document.scripts].map((x) => x.src), store: Object.keys(localStorage), controller: !!navigator.serviceWorker?.controller, kept: await Promise.all((await caches.keys()).map(async (k) => [k, (await (await caches.open(k)).keys()).map((r) => r.url)])) })).catch(String)));
+              throw e;
+            });
+            await page.getByText("Renew the domain").waitFor(); // last''')
+          b='const page = await context.newPage();\n'
+          assert s.count(b)==1
+          s=s.replace(b,b+'const logs = []; page.on("console", (m) => logs.push(m.text())); page.on("pageerror", (e) => logs.push("PAGEERROR " + e)); page.on("requestfailed", (r) => logs.push("FAILED " + r.url() + " " + r.failure()?.errorText));\n')
+          open(p,'w').write(s)
+          P
+          node e2e/mock-api.mjs & 
+          npx next start --port 3012 &
+          sleep 5
+          ok=0; bad=0; end=$((SECONDS+2100))
+          for i in $(seq 1 60); do [ $SECONDS -gt $end ] && break; if node e2e/offline.mjs > out.log 2>&1; then ok=$((ok+1)); else bad=$((bad+1)); echo "FAIL $i"; grep -E "DUMP|Error|offline.mjs:" out.log | cut -c1-6000; fi; done
+          echo "RESULT ${{ matrix.branch }} ok=$ok bad=$bad"
