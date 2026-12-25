@@ -338,13 +338,11 @@ function usePlannerState() {
       askedAt.current = Date.now();
       setSyncing(true);
       try {
-        await client.reconcile().catch((e) => {
-          askedAt.current = null; // a missed sync may be tried again on the next visit
-          throw e;
-        });
+        await client.reconcile();
         await refresh();
       } catch {
         /* a missed background sync is retried on the next visit; it is not the reader's problem */
+        askedAt.current = null;
       } finally {
         running = false;
         setSyncing(false);
