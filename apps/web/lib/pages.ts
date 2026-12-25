@@ -119,7 +119,11 @@ export function pageKeeper(desk: Desk) {
   // Edits on their way to the server, by task: how many, and whether they overlapped.
   const editing = new Map<string, { count: number; crossed: boolean }>();
   let jotting = 0;
+  // The turn of the last read begun, until it is answered.
+  let reading: number | null = null;
   let waitingSince: number | null = null;
+  let caughtUpAt = 0;
+  let heldBack = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   const owe = (names: readonly PageName[]) => names.forEach((n) => owed.set(n, ++debts));
@@ -129,21 +133,33 @@ export function pageKeeper(desk: Desk) {
   owe(EVERY_PAGE); // nothing has been read yet
 
   /** False when something newer has taken over. */
-  async function read(names: readonly PageName[]): Promise<boolean> {
+  function read(names: readonly PageName[]): Promise<boolean> {
+    owe(names);
+    return ask([...owed.keys()]);
+  }
+
+  async function ask(names: readonly PageName[]): Promise<boolean> {
     const mine = ++turn;
     const at = Date.now();
-    owe(names);
-    const asked = [...owed];
-    const answers = await Promise.all(asked.map(async ([n]) => [n, await desk.fetchPage(n)] as const));
-    if (mine !== turn) return false;
-    for (const [n, debt] of asked) {
-      if (owed.get(n) === debt) owed.delete(n);
-      seen.set(n, { turn: mine, at });
+    const asked = names.map((n) => [n, owed.get(n)] as const);
+    reading = mine;
+    try {
+      const answers = await Promise.all(names.map(async (n) => [n, await desk.fetchPage(n)] as const));
+      if (mine !== turn) return false;
+      for (const [n, debt] of asked) {
+        if (owed.get(n) === debt) owed.delete(n);
+        seen.set(n, { turn: mine, at });
+      }
+      const pages = Object.fromEntries(answers) as Partial<Pages>;
+      held = { ...held, ...pages };
+      desk.show(pages, held);
+      return true;
+    } finally {
+      if (reading === mine) {
+        reading = null;
+        if (heldBack) catchUpSoon();
+      }
     }
-    const pages = Object.fromEntries(answers) as Partial<Pages>;
-    held = { ...held, ...pages };
-    desk.show(pages, held);
-    return true;
   }
 
   function catchUpSoon() {
@@ -151,16 +167,27 @@ export function pageKeeper(desk: Desk) {
     waitingSince ??= now;
     const oldest = Math.min(...EVERY_PAGE.map((n) => seen.get(n)?.at ?? 0));
     const rested = Math.min(now + CATCH_UP_AFTER_MS, waitingSince + CATCH_UP_EVERY_MS);
+    heldBack = false;
     clearTimeout(timer);
-    timer = setTimeout(catchUp, Math.max(rested, oldest + CATCH_UP_EVERY_MS) - now);
+    timer = setTimeout(catchUp, Math.max(rested, Math.max(oldest, caughtUpAt) + CATCH_UP_EVERY_MS) - now);
   }
 
   function catchUp() {
     if (editing.size > 0 || jotting > 0) return; // what is on its way asks again when it lands
+    if (reading !== null && reading === turn) {
+      // On a slow link an edit's own pages can take longer than the rest. Reading on top of
+      // them would throw their answers away and fetch them twice.
+      heldBack = true;
+      return;
+    }
     waitingSince = null;
     if (desk.unsent()) return; // and so do unsent jots, when the signal is back
     const behind = EVERY_PAGE.filter((n) => owed.has(n) || (seen.get(n)?.turn ?? 0) < written);
-    if (behind.length > 0) read(behind).catch(() => {}); // still owed: the next read asks again
+    if (behind.length === 0) return;
+    caughtUpAt = Date.now();
+    // Not owed: if an edit overtakes this read, that edit must not wait for the whole
+    // notebook. The pages stay behind, and the next catching up asks for them.
+    ask(behind).catch(() => {});
   }
 
   return {
@@ -231,6 +258,7 @@ export function pageKeeper(desk: Desk) {
     /** Leaves the notebook: nothing on its way may write to the page any more. */
     stop() {
       clearTimeout(timer);
+      heldBack = false;
       turn += 1;
     },
   };

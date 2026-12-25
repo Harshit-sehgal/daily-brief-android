@@ -129,6 +129,34 @@ describe("keeping the pages in step", () => {
     expect(h.take().asked.sort()).toEqual(but());
   });
 
+  it("lets an edit's own pages finish on a slow link before reading the rest", async () => {
+    const h = harness();
+    await h.opened();
+    const edit = h.keeper.edit("a", { completed: true });
+    await h.pass(0);
+    h.patches.shift()!.ok(task("a"));
+    await h.pass(3 * CATCH_UP_AFTER_MS); // still downloading long after the reader came to rest
+    const before = h.shown.length;
+    expect(await h.answer()).toEqual(["planBlocks", "portfolio", "today"]);
+    await edit;
+    expect(h.shown.length).toBe(before + 1);
+    await h.pass(CATCH_UP_AFTER_MS);
+    expect(await h.answer()).toEqual(but("planBlocks", "portfolio", "today"));
+  });
+
+  it("does not make an edit wait for the rest it interrupted, nor start the rest over at once", async () => {
+    const h = harness();
+    await h.opened();
+    await h.edited({ priority: "high" });
+    await h.pass(CATCH_UP_AFTER_MS);
+    expect(h.take().asked.sort()).toEqual(but()); // on its way when the next edit comes
+    expect(await h.edited({ completed: true })).toEqual(["planBlocks", "portfolio", "today"]);
+    await h.pass(CATCH_UP_EVERY_MS - CATCH_UP_AFTER_MS);
+    expect(h.take().asked).toEqual([]);
+    await h.pass(CATCH_UP_AFTER_MS);
+    expect(await h.answer()).toEqual(but("planBlocks", "portfolio", "today"));
+  });
+
   it("never lets a read begun before an edit put the task back", async () => {
     const h = harness();
     await h.opened();
