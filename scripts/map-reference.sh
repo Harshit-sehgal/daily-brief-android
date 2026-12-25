@@ -10,7 +10,7 @@ adb shell settings put global hide_error_dialogs 1
 adb shell svc power stayon true; adb shell input keyevent 82
 API=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
 echo "DEVICE api=$API talkback=$(adb shell pm list packages | grep -iE 'talkback|accessibility' | tr -d '\r' | tr '\n' ' ')"
-instrument() { timeout "$1" adb shell am instrument -w -e class "com.example.MapReferenceBench#$2" "${@:3}" $PKG.test/androidx.test.runner.AndroidJUnitRunner > /tmp/out.txt 2>&1; }
+instrument() { timeout "$1" adb shell am instrument --user 0 -w -e class "com.example.MapReferenceBench#$2" "${@:3}" $PKG.test/androidx.test.runner.AndroidJUnitRunner > /tmp/out.txt 2>&1; }
 one() { # label size density font tasks page rtl parts
   echo "=== $1"
   if [ "$2" = real ]; then adb shell wm size reset; adb shell wm density reset; else adb shell wm size $2; adb shell wm density $3; fi
@@ -92,6 +92,7 @@ write('left',[(down(24000,y,72),0.01)]+[(move(24000-2500*k,y),0.01) for k in ran
 write('doubletap',[(down(16000,y,73),0.03),(up(),0.07),(down(16000,y,74),0.03),(up(),0)])
 P
   adb push /tmp/g/. /data/local/tmp/ >/dev/null; adb shell chmod 666 '/data/local/tmp/*.bin' '/data/local/tmp/*.sh'
+  adb unroot; sleep 3; adb wait-for-device; adb shell getenforce; adb shell ls -l "$DEV"
   adb shell pm clear $PKG >/dev/null
   adb shell pm grant com.google.android.marvin.talkback android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
   adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService

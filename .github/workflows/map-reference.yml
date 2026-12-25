@@ -1,7 +1,7 @@
 name: Map reference (measurement only)
 on:
   push:
-    branches: [claude/project-thread-c9t4ig-lazymap-bench2]
+    branches: [claude/project-thread-c9t4ig-talkback-bench]
 permissions:
   contents: read
 concurrency:
@@ -15,16 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [24, 26, 29, 31, 33, 34, 36]
-        set: [a, b]
-        target: [default]
-        exclude:
-          - {api-level: 36, target: default}
         include:
-          - {api-level: 36, set: a, target: google_apis}
-          - {api-level: 36, set: b, target: google_apis}
           - {api-level: 36, set: talkback, target: google_apis}
-          - {api-level: 33, set: talkback, target: google_apis}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5
