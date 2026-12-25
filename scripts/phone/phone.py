@@ -141,6 +141,33 @@ def crashes():
     return [l for l in log.splitlines() if re.search(r"FATAL EXCEPTION: |ANR in com.anonymous|ReactNativeJS.*(Error|Unhandled)", l)]
 
 
+def crash_text():
+    log = adb("logcat", "-d", "-v", "brief", raw=True).decode(errors="replace").splitlines()
+    for i, l in enumerate(log):
+        if "FATAL EXCEPTION: " in l:
+            for m in [m for m in log[i:i + 60] if "AndroidRuntime" in m][:22]:
+                say("   crash:", m[:200])
+
+
+def preview():
+    """Planning with no server, in main's app and in the new one."""
+    for v, apk in (("main", BASE), ("new", NEW)):
+        adb("logcat", "-c"); adb("uninstall", PKG); link(mode="ok", rtt=0, kbps=0, cut=1); install(apk); start(); tap(r"Try the demo", 60); find(r"How the day divides", 40)
+        pid = next(p["id"] for p in api("GET", "/v1/projects") if p.get("isDefault")); b = api("GET", f"/v1/projects/{pid}")
+        for i in range(2):
+            api("POST", f"/v1/projects/{pid}/tasks", {"id": f"sized{i}", "boardId": pid, "columnId": b["stages"][0]["id"], "title": f"Sized work {i}", "rank": i, "effortMinutes": 60})
+        stop(); start("planner"); find(r"Sized work", 30); time.sleep(3)
+        link(mode="dead", cut=1)
+        for path in ("same visit", "opened offline"):
+            if path == "opened offline":
+                stop(); start("planner"); find(r"Sized work", 30); time.sleep(4)
+            n = scroll_to(r"^Plan my week|^Replan my week")
+            t = time.monotonic(); n is not None and tap_node(n)
+            got = scroll_to(r"Offline preview|Dismiss preview", 5)
+            say("PREVIEW", v, path, "shown" if got is not None else "MISSING", round(time.monotonic() - t, 1), [t for t in (text_of(n) for n in nodes()) if t][-16:])
+        say("PREVIEW", v, "crashes", crashes()); crash_text()
+
+
 def add_words(words):
     n = scroll_to(r"Add a task")
     if n is None:
@@ -274,7 +301,7 @@ def flows():
     link(mode="ok", cut=1)
     tap(r"Try the demo")
     check("signed in again: Today", find(r"How the day divides", 30) is not None)
-    c = crashes()
+    c = crashes(); crash_text()
     check("no crash or JS error in the log", not c, str(c[:6]))
 
 
@@ -339,7 +366,7 @@ def timing():
 
 sh("wm size 480x960; wm density 200; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; svc power stayon true; input keyevent 82")
 say("android", sh("getprop ro.build.version.sdk").strip())
-for part in (flows, timing):
+for part in (preview, flows):
     try:
         part()
     except Exception as e:  # one part failing must not hide the other's numbers
