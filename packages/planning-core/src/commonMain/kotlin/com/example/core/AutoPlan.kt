@@ -89,6 +89,11 @@ object AutoPlan {
         list.sumOf { ((it.endAt - it.startAt) / 60_000L).toInt() }
       }
 
+    val preferredPosition = mutableMapOf<String, Int>()
+    preferredOrder.forEachIndexed { index, id ->
+      if (id !in preferredPosition) preferredPosition[id] = index
+    }
+
     val unplaced = mutableListOf<UnplacedTask>()
     val candidates =
       active
@@ -111,9 +116,7 @@ object AutoPlan {
         // Deterministic order: a caller's explicit order first, then what is due soonest, then
         // what is most urgent, then the plan's own order.
         .sortedWith(
-          compareBy<PlanItem> { item ->
-            preferredOrder.indexOf(item.id).takeIf { it >= 0 } ?: Int.MAX_VALUE
-          }
+          compareBy<PlanItem> { item -> preferredPosition[item.id] ?: Int.MAX_VALUE }
             .thenBy { it.dueAt ?: Long.MAX_VALUE }
             .thenBy { priorityOrder(it.priority) }
             .thenBy { it.rank }
@@ -138,21 +141,7 @@ object AutoPlan {
           dependency.successorId
       }
     }
-    val orderedCandidates = mutableListOf<PlanItem>()
-    val remaining = candidates.toMutableList()
-    while (remaining.isNotEmpty()) {
-      val chosenIndex = remaining.indexOfFirst { indegree[it.id] ?: 0 == 0 }
-      if (chosenIndex < 0) {
-        // Cycle: emit the rest in comparator order (remaining is still sorted by it).
-        orderedCandidates += remaining
-        break
-      }
-      val chosen = remaining.removeAt(chosenIndex)
-      orderedCandidates += chosen
-      successorLists[chosen.id].orEmpty().forEach { successor ->
-        indegree[successor] = requireNotNull(indegree[successor]) - 1
-      }
-    }
+    val orderedCandidates = dependencyOrder(candidates, indegree, successorLists)
 
     // Generalized precedence, the same translation CriticalPathEngine uses: every dependency
     // becomes successor-start >= predecessor-anchor + offset. FS anchors on the predecessor's
@@ -176,37 +165,32 @@ object AutoPlan {
 
     // Time already spoken for: existing blocks and fixed commitments plus their buffer. The
     // buffer lives in WorkingCalendar.freeIntervals, the same single code path PlanHealth uses.
-    val taken =
-      blocks.map { WorkingInterval(it.startAt, it.endAt) }.toMutableList()
+    val taken = blocks.map { WorkingInterval(it.startAt, it.endAt) }
     // Blocks must start on a whole minute, and "now" almost never is. Rounding up rather than
     // down also keeps a proposal from starting a few seconds in the past.
     val earliest = ceilToMinute(maxOf(rangeStartMs, nowMs))
-    val freeFor: (PlanItem) -> MutableList<WorkingInterval> =
-      if (schedules.isEmpty()) {
-        ({ _: PlanItem ->
-          WorkingCalendar.freeIntervals(schedule, rangeStartMs, rangeEndMs, fixedCommitments)
+    // One timeline per distinct schedule: an item's own calendar decides which minutes exist for
+    // it, while every proposal is taken out of all of them, because there is one human timeline.
+    // Each holds only what is still free, so a full week gets cheaper to search, not dearer.
+    val timelines = mutableMapOf<WorkingCalendarSpec, FreeTimeline>()
+    val timelineFor: (WorkingCalendarSpec) -> FreeTimeline = { spec ->
+      timelines.getOrPut(spec) {
+        val free =
+          WorkingCalendar.freeIntervals(spec, rangeStartMs, rangeEndMs, fixedCommitments)
             .mapNotNull { interval ->
               val start = maxOf(interval.startAt, earliest)
               if (start >= interval.endAt) null else WorkingInterval(start, interval.endAt)
             }
-            .toMutableList()
-        })
-      } else {
-        // One free list per schedule: an item's own calendar decides which minutes exist for
-        // it, while `taken` keeps every proposal on one shared human timeline.
-        val freeBySchedule =
-          (schedules.values + schedule).distinct().associateWith { spec ->
-            WorkingCalendar.freeIntervals(spec, rangeStartMs, rangeEndMs, fixedCommitments)
-              .mapNotNull { interval ->
-                val start = maxOf(interval.startAt, earliest)
-                if (start >= interval.endAt) null else WorkingInterval(start, interval.endAt)
-              }
-              .toMutableList()
-          }
-        ({ item: PlanItem ->
-          freeBySchedule.getValue(schedules[scheduleIdByItemId[item.id]] ?: schedule)
-        })
+        FreeTimeline(free, shortestUsefulMs = spec.minimumChunkMinutes * 60_000L).also { timeline ->
+          taken.forEach { timeline.remove(it.startAt, it.endAt) }
+        }
       }
+    }
+    // Every schedule is built up front so that a proposal can be taken out of each of them.
+    if (schedules.isNotEmpty()) (schedules.values + schedule).forEach { timelineFor(it) }
+    // Lazy: with nothing to place, a lone schedule is never read, not even to be refused.
+    val defaultTimeline by lazy(LazyThreadSafetyMode.NONE) { timelineFor(schedule) }
+    val timelineByScheduleId = schedules.mapValues { (_, spec) -> timelineFor(spec) }
 
     val proposals = mutableListOf<PlanProposal>()
 
@@ -252,13 +236,12 @@ object AutoPlan {
       val notAfter =
         if (deadlinePolicy == DeadlinePolicy.HARD) item.dueAt else null
       var placedAny = false
-      val itemSchedule = if (schedules.isEmpty()) schedule else schedules[scheduleIdByItemId[item.id]] ?: schedule
-      val free = freeFor(item)
+      val scheduleId = scheduleIdByItemId[item.id]
+      val itemSchedule = schedules[scheduleId] ?: schedule
+      val free = timelineByScheduleId[scheduleId] ?: defaultTimeline
 
       while (remaining >= itemSchedule.minimumChunkMinutes) {
-        val slot =
-          nextSlot(free, taken, notBefore, itemSchedule.minimumChunkMinutes, notAfter)
-            ?: break
+        val slot = free.firstSlot(notBefore, notAfter) ?: break
         val available = ((slot.endAt - slot.startAt) / 60_000L).toInt()
         val minutes = minOf(remaining, itemSchedule.maximumChunkMinutes, available)
         if (minutes < itemSchedule.minimumChunkMinutes) break
@@ -284,7 +267,7 @@ object AutoPlan {
                 }
               },
           )
-        taken += WorkingInterval(slot.startAt, end)
+        timelines.values.forEach { it.remove(slot.startAt, end) }
         startByItem[item.id] = minOf(startByItem[item.id] ?: Long.MAX_VALUE, slot.startAt)
         finishByItem[item.id] = maxOf(finishByItem[item.id] ?: Long.MIN_VALUE, end)
         remaining -= minutes
@@ -328,33 +311,42 @@ object AutoPlan {
     return AutoPlanResult(proposals, unplaced.distinctBy { it.itemId to it.reason }, explanation)
   }
 
-  /** The first free stretch at or after [notBefore] that is long enough to be worth booking. */
-  private fun nextSlot(
-    free: List<WorkingInterval>,
-    taken: List<WorkingInterval>,
-    notBefore: Long,
-    minimumMinutes: Int,
-    notAfter: Long?,
-  ): WorkingInterval? {
-    val minimumMs = minimumMinutes * 60_000L
-    free
-      .sortedBy(WorkingInterval::startAt)
-      .forEach { interval ->
-        var cursor = maxOf(interval.startAt, notBefore)
-        // A deadline truncates the search window; it never hands out a slot past the due date.
-        val windowEnd = if (notAfter != null) minOf(interval.endAt, notAfter) else interval.endAt
-        if (windowEnd <= cursor) return@forEach
-        val conflicts =
-          taken.filter { it.endAt > cursor && it.startAt < windowEnd }.sortedBy(WorkingInterval::startAt)
-        conflicts.forEach { conflict ->
-          if (conflict.startAt - cursor >= minimumMs) {
-            return WorkingInterval(cursor, conflict.startAt)
-          }
-          cursor = maxOf(cursor, conflict.endAt)
-        }
-        if (windowEnd - cursor >= minimumMs) return WorkingInterval(cursor, windowEnd)
+  /**
+   * [candidates] reordered so that a task follows its predecessors, keeping the given order among
+   * tasks that are ready together. [indegree] is consumed.
+   *
+   * Readiness is checked again on the way out, not only on the way in: two tasks sharing an ID
+   * each count down the same successor, which can take one that was ready back out of the running.
+   */
+  private fun dependencyOrder(
+    candidates: List<PlanItem>,
+    indegree: MutableMap<String, Int>,
+    successorLists: Map<String, List<String>>,
+  ): List<PlanItem> {
+    if (indegree.isEmpty()) return candidates
+    val positionsById = mutableMapOf<String, MutableList<Int>>()
+    val ready = MinIntHeap()
+    candidates.forEachIndexed { position, item ->
+      positionsById.getOrPut(item.id) { mutableListOf() } += position
+      if ((indegree[item.id] ?: 0) == 0) ready.add(position)
+    }
+    val ordered = ArrayList<PlanItem>(candidates.size)
+    val emitted = BooleanArray(candidates.size)
+    while (ready.isNotEmpty) {
+      val position = ready.remove()
+      val chosen = candidates[position]
+      if (emitted[position] || (indegree[chosen.id] ?: 0) != 0) continue
+      emitted[position] = true
+      ordered += chosen
+      successorLists[chosen.id].orEmpty().forEach { successor ->
+        val left = requireNotNull(indegree[successor]) - 1
+        indegree[successor] = left
+        if (left == 0) positionsById.getValue(successor).forEach(ready::add)
       }
-    return null
+    }
+    // Cycle: emit the rest in comparator order (candidates are still sorted by it).
+    candidates.forEachIndexed { position, item -> if (!emitted[position]) ordered += item }
+    return ordered
   }
 
   private fun ceilToMinute(value: Long): Long {
@@ -370,4 +362,41 @@ object AutoPlan {
       PlanPriority.LOW -> 3
       else -> 4
     }
+}
+
+/** Binary min-heap of positions; the common standard library has no priority queue. */
+private class MinIntHeap {
+  private var elements = IntArray(16)
+  private var size = 0
+
+  val isNotEmpty: Boolean
+    get() = size > 0
+
+  fun add(value: Int) {
+    if (size == elements.size) elements = elements.copyOf(size * 2)
+    var index = size++
+    while (index > 0) {
+      val parent = (index - 1) / 2
+      if (elements[parent] <= value) break
+      elements[index] = elements[parent]
+      index = parent
+    }
+    elements[index] = value
+  }
+
+  fun remove(): Int {
+    val root = elements[0]
+    val last = elements[--size]
+    var index = 0
+    while (true) {
+      var child = index * 2 + 1
+      if (child >= size) break
+      if (child + 1 < size && elements[child + 1] < elements[child]) child++
+      if (last <= elements[child]) break
+      elements[index] = elements[child]
+      index = child
+    }
+    elements[index] = last
+    return root
+  }
 }

@@ -47,8 +47,9 @@ object MultiSchedulePlanHealth {
     val workingBySchedule =
       schedules.mapValues { (_, spec) -> WorkingCalendar.workingIntervals(spec, rangeStart, rangeEnd) }
     val freeBySchedule =
-      schedules.mapValues { (_, spec) ->
-        WorkingCalendar.freeIntervals(spec, rangeStart, rangeEnd, clippedFixed)
+      schedules.mapValues { (id, spec) ->
+        WorkingCalendar.freeWithin(
+          workingBySchedule.getValue(id), spec, rangeStart, rangeEnd, clippedFixed)
       }
     val workingMinutes = durationMinutes(merge(workingBySchedule.values.flatten()))
     val capacityMinutes = durationMinutes(merge(freeBySchedule.values.flatten()))
@@ -68,7 +69,7 @@ object MultiSchedulePlanHealth {
         val scheduleId = requireNotNull(scheduleIdByItemId[block.planItemId])
         val clipped = clip(WorkingInterval(block.startAt, block.endAt), rangeStart, rangeEnd)
           ?: return@flatMap emptyList()
-        intersections(listOf(clipped), freeBySchedule.getValue(scheduleId))
+        freeBySchedule.getValue(scheduleId).within(clipped.startAt, clipped.endAt)
       }
     val scheduledWithinCapacity = durationMinutes(merge(scheduleValidScheduledIntervals))
     val freeAfterExistingBySchedule =
@@ -82,7 +83,8 @@ object MultiSchedulePlanHealth {
           ?: return@sumOf 0
         val scheduleId = requireNotNull(scheduleIdByItemId[block.planItemId])
         (clipped.durationMinutes -
-            intersectionMinutes(listOf(clipped), workingBySchedule.getValue(scheduleId)))
+            durationMinutes(
+              workingBySchedule.getValue(scheduleId).within(clipped.startAt, clipped.endAt)))
           .coerceAtLeast(0)
       }
     val commitmentOverlap = intersectionMinutes(mergedScheduledIntervals, mergedFixed)
@@ -174,6 +176,7 @@ object MultiSchedulePlanHealth {
     val dependencyEvaluation = DependencyAnalysis.evaluate(activeItems, blocks, dependencies)
     warnings += dependencyEvaluation.errors
     val risks = mutableListOf<PlanRisk>()
+    val deadlineCapacityBySchedule = mutableMapOf<String, DeadlineCapacity>()
     demands.forEach { demand ->
       val dueAt = demand.item.dueAt ?: return@forEach
       when {
@@ -186,17 +189,24 @@ object MultiSchedulePlanHealth {
             )
         demand.unscheduledMinutes != null && demand.unscheduledMinutes > 0 && dueAt <= rangeEnd -> {
           val scheduleId = requireNotNull(scheduleIdByItemId[demand.item.id])
-          val occupied = clippedFixed + scheduledIntervalsForOtherTasks(validBlocks, demand.item.id)
           val proposal =
-            WorkingCalendar.propose(
-              spec = schedules.getValue(scheduleId),
-              rangeStart = rangeStart,
-              rangeEnd = rangeEnd,
-              effortMinutes = demand.unscheduledMinutes,
-              busy = occupied,
-              notBefore = demand.item.startConstraint,
-              dueAt = dueAt,
-            )
+            deadlineCapacityBySchedule
+              .getOrPut(scheduleId) {
+                DeadlineCapacity(
+                  spec = schedules.getValue(scheduleId),
+                  rangeStart = rangeStart,
+                  rangeEnd = rangeEnd,
+                  working = workingBySchedule.getValue(scheduleId),
+                  fixedCommitments = clippedFixed,
+                  blocks = validBlocks,
+                )
+              }
+              .propose(
+                itemId = demand.item.id,
+                effortMinutes = demand.unscheduledMinutes,
+                notBefore = demand.item.startConstraint,
+                dueAt = dueAt,
+              )
           if (!proposal.fits) {
             risks +=
               PlanRisk(
@@ -348,44 +358,18 @@ object MultiSchedulePlanHealth {
     freeBySchedule: Map<String, List<WorkingInterval>>,
   ): ChunkPlacementResult {
     val remainingFree =
-      freeBySchedule.mapValuesTo(linkedMapOf()) { (_, intervals) -> intervals.toList() }
+      freeBySchedule.mapValues { (_, intervals) -> FreeTimeline(intervals, shortestUsefulMs = MINUTE_MS) }
     var scheduledMinutes = 0L
     demands.forEach { demand ->
       val requested = demand.unscheduledMinutes?.takeIf { it > 0 } ?: return@forEach
       val scheduleId = requireNotNull(scheduleIdByItemId[demand.item.id])
-      val spec = schedules.getValue(scheduleId)
-      val blocks = placeTaskChunks(spec, requested, remainingFree.getValue(scheduleId))
-      scheduledMinutes += blocks.sumOf { it.durationMinutes.toLong() }
-      if (blocks.isNotEmpty()) {
-        val occupied = merge(blocks)
-        remainingFree.keys.toList().forEach { id ->
-          remainingFree[id] = subtractAll(remainingFree.getValue(id), occupied)
+      val own = remainingFree.getValue(scheduleId)
+      scheduledMinutes +=
+        own.placeChunks(schedules.getValue(scheduleId), requested) { start, end ->
+          remainingFree.values.forEach { other -> if (other !== own) other.remove(start, end) }
         }
-      }
     }
     return ChunkPlacementResult(scheduledMinutes)
-  }
-
-  /** Mirrors WorkingCalendar.propose: one block per free interval, including its final remainder. */
-  private fun placeTaskChunks(
-    spec: WorkingCalendarSpec,
-    requestedMinutes: Int,
-    free: List<WorkingInterval>,
-  ): List<WorkingInterval> {
-    var remaining = requestedMinutes
-    val blocks = mutableListOf<WorkingInterval>()
-    free.sortedBy(WorkingInterval::startAt).forEach { interval ->
-      if (remaining == 0) return@forEach
-      val available = interval.durationMinutes
-      val wanted = minOf(remaining, spec.maximumChunkMinutes, available)
-      val finalRemainder = remaining <= spec.minimumChunkMinutes
-      if (wanted < spec.minimumChunkMinutes && !finalRemainder) return@forEach
-      val minutes = minOf(wanted, remaining)
-      if (minutes <= 0) return@forEach
-      blocks += WorkingInterval(interval.startAt, interval.startAt + minutes * MINUTE_MS)
-      remaining -= minutes
-    }
-    return blocks
   }
 
   /**
@@ -404,19 +388,22 @@ object MultiSchedulePlanHealth {
         .flatMap { listOf(it.startAt, it.endAt) }
         .distinct()
         .sorted()
+    // Segments open to exactly the same schedules are interchangeable, so they share one edge.
+    // That bounds the graph by the ways schedules overlap rather than by how cut up the range is.
+    val minutesByAllowed = linkedMapOf<Set<String>, Long>()
+    boundaries.zipWithNext().forEach { (start, end) ->
+      val minutes = ((end - start) / MINUTE_MS).toInt()
+      if (minutes <= 0) return@forEach
+      val allowed =
+        positiveDemand.keys.filterTo(mutableSetOf()) { scheduleId ->
+          val intervals = freeBySchedule.getValue(scheduleId)
+          val covering = intervals.getOrNull(intervals.firstEndingAfter(start))
+          covering != null && covering.startAt <= start && covering.endAt >= end
+        }
+      if (allowed.isNotEmpty()) minutesByAllowed[allowed] = (minutesByAllowed[allowed] ?: 0L) + minutes
+    }
     val segments =
-      boundaries.zipWithNext().mapNotNull { (start, end) ->
-        val minutes = ((end - start) / MINUTE_MS).toInt()
-        if (minutes <= 0) return@mapNotNull null
-        val allowed =
-          freeBySchedule
-            .filterValues { intervals ->
-              intervals.any { interval -> interval.startAt <= start && interval.endAt >= end }
-            }
-            .keys
-            .intersect(positiveDemand.keys)
-        if (allowed.isEmpty()) null else CapacitySegment(minutes, allowed)
-      }
+      minutesByAllowed.map { (allowed, minutes) -> CapacitySegment(minutes.cappedMinutes(), allowed) }
     if (segments.isEmpty()) return 0
 
     val scheduleIds = positiveDemand.keys.toList()
@@ -444,12 +431,6 @@ object MultiSchedulePlanHealth {
     val numerator = effortMinutes.toLong() * (100 - progress)
     return ((numerator + 99) / 100).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
   }
-
-  private fun scheduledIntervalsForOtherTasks(
-    blocks: List<PlanBlock>,
-    itemId: String,
-  ): List<WorkingInterval> =
-    blocks.filter { it.planItemId != itemId }.map { WorkingInterval(it.startAt, it.endAt) }
 
   private fun taskOrder() =
     compareBy<PlanItem> { item ->
