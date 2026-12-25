@@ -18,11 +18,15 @@ import com.example.data.repository.SyncOutcome
 import com.example.ui.viewmodel.BriefingViewModel
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -186,43 +190,81 @@ class SyncWhileEditingInstrumentedTest {
     assertEquals("0", repository.readSetting(SettingKeys.LAST_SYNC_AT))
   }
 
-  @Test
-  fun theEditorClosesWhileTheLaunchSyncIsStillWaiting() = runBlocking<Unit> {
-    // Stale on purpose: opening the app is what starts this sync.
-    repository.writeSetting(SettingKeys.LAST_SYNC_AT, "0")
+  /** Opens a second view model, which is what starts the launch sync when the last one is old. */
+  private suspend fun withViewModel(block: suspend (BriefingViewModel) -> Unit) {
     val store = ViewModelStore()
-    try {
-      val factory = viewModelFactory {
-        initializer {
-          BriefingViewModel(
-            context.applicationContext as Application,
-            SavedStateHandle(),
-            repository,
-          )
-        }
+    val factory = viewModelFactory {
+      initializer {
+        BriefingViewModel(
+          context.applicationContext as Application,
+          SavedStateHandle(),
+          repository,
+        )
       }
-      val viewModel =
+    }
+    try {
+      block(
         withContext(Dispatchers.Main) {
           ViewModelProvider(store, factory)[BriefingViewModel::class.java]
         }
+      )
+    } finally {
+      InstrumentationRegistry.getInstrumentation().runOnMainSync { store.clear() }
+    }
+  }
+
+  private suspend fun saveFromEditor(viewModel: BriefingViewModel) {
+    withContext(Dispatchers.Main) {
+      viewModel.saveEventFromEditor(viewModel.newDraftAt(START).copy(title = manualTitle))
+    }
+    val token = withTimeout(EDIT_LIMIT_MS) { viewModel.eventEditorCompletion.first { it != 0L } }
+    assertTrue("The save failed", token > 0L)
+    assertNotNull(
+      eventDao.getEventsBySources(listOf(EventSource.MANUAL)).find { it.title == manualTitle }
+    )
+  }
+
+  @Test
+  fun theEditorClosesWhileTheLaunchSyncIsStillWaiting() = runBlocking<Unit> {
+    repository.writeSetting(SettingKeys.LAST_SYNC_AT, "0")
+    withViewModel { viewModel ->
       assertTrue(readStarted.await(20, TimeUnit.SECONDS))
       assertTrue(viewModel.isSyncing.value)
 
-      InstrumentationRegistry.getInstrumentation().runOnMainSync {
-        viewModel.saveEventFromEditor(viewModel.newDraftAt(START).copy(title = manualTitle))
-      }
-      val token = withTimeout(EDIT_LIMIT_MS) { viewModel.eventEditorCompletion.first { it != 0L } }
+      saveFromEditor(viewModel)
 
-      assertTrue("The save failed", token > 0L)
       assertTrue(viewModel.isSyncing.value)
-      assertNotNull(
-        eventDao.getEventsBySources(listOf(EventSource.MANUAL)).find { it.title == manualTitle }
-      )
-
       notionAnswers.countDown()
       withTimeout(SYNC_LIMIT_MS) { viewModel.isSyncing.first { !it } }
-    } finally {
-      InstrumentationRegistry.getInstrumentation().runOnMainSync { store.clear() }
+    }
+  }
+
+  @Test
+  fun unreadMoveMessagesDoNotHoldUpTheNextSave() = runBlocking<Unit> {
+    repository.writeSetting(SettingKeys.LAST_SYNC_AT, System.currentTimeMillis().toString())
+    val moves =
+      List(12) { row("move$it").copy(source = EventSource.MANUAL, title = manualTitle + " move") }
+    eventDao.insertEvents(moves)
+    withViewModel { viewModel ->
+      // A snackbar stays up until it is read, and the ones behind it queue.
+      val showing = CompletableDeferred<Unit>()
+      val snackbar =
+        launch(Dispatchers.Default) {
+          viewModel.messages.onSubscription { showing.complete(Unit) }.collect { awaitCancellation() }
+        }
+      try {
+        showing.await()
+        withContext(Dispatchers.Main) {
+          moves.forEach { viewModel.moveEventToRange(it, it.startTime + HOUR, it.endTime + HOUR) }
+        }
+
+        saveFromEditor(viewModel)
+
+        assertTrue(moves.all { eventDao.getEventById(it.id)?.startTime == START + HOUR })
+      } finally {
+        snackbar.cancel()
+        moves.forEach { eventDao.deleteEventById(it.id) }
+      }
     }
   }
 

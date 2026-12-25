@@ -2734,6 +2734,8 @@ constructor(
     }
     if (newStartMs == event.startTime && newEndMs == event.endTime) return
     viewModelScope.launch {
+      // Emitted after the lock is released, for the same reason as in deleteEventById.
+      var undo: UiMessage? = null
       scheduleActionMutex.withLock {
         try {
           val expectedStored =
@@ -2749,20 +2751,20 @@ constructor(
           } catch (e: Exception) {
             message("Event moved, but reminders could not be refreshed")
           }
-          _messages.emit(
+          undo =
             UiMessage(
               text = "Moved \"${event.title}\"",
               actionLabel = "Undo",
               undoEvent = event,
               undoExpectedEvent = expectedStored,
             )
-          )
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
           message("Couldn't move the event — nothing was changed")
         }
       }
+      undo?.let { _messages.emit(it) }
     }
   }
 
