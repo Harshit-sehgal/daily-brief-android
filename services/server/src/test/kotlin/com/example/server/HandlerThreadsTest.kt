@@ -24,6 +24,7 @@ import java.time.Duration
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * One slow service must not hold up everybody else. The test host has no event loop to block,
@@ -51,6 +52,11 @@ class HandlerThreadsTest {
         block()
         call.respondText("ok")
       }
+      get("/v1/summary") {
+        block()
+        call.respondText("ok")
+      }
+      get("/v1/notes/{day}/quick") { call.respondText("note") }
       get("/v1/quick") { call.respondText("quick") }
     }
   }
@@ -102,11 +108,44 @@ class HandlerThreadsTest {
   }
 
   @Test
+  fun `notes still open while more syncs than there are threads wait on a silent Google`() {
+    val stuck = 80
+    val started = CountDownLatch(64)
+    serving(started) { get ->
+      val waiting = (1..stuck).map { get("/v1/summary") }
+      assertTrue("the syncs did not fill their allowance", started.await(10, TimeUnit.SECONDS))
+
+      assertEquals("note", get("/v1/notes/1/quick").get(5, TimeUnit.SECONDS).body())
+      assertEquals("quick", get("/v1/quick").get(5, TimeUnit.SECONDS).body())
+
+      google.countDown()
+      waiting.forEach { assertEquals(200, it.get(10, TimeUnit.SECONDS).statusCode()) }
+    }
+  }
+
+  @Test
+  fun `a server that is stopping finishes telling phones first`() {
+    val sent = AtomicInteger()
+    val started = CountDownLatch(1)
+    val server =
+      embeddedServer(Netty, port = 0, host = "127.0.0.1") {
+        afterwards {
+          started.countDown()
+          Thread.sleep(1_000)
+          sent.incrementAndGet()
+        }
+      }.start(wait = false)
+    assertTrue(started.await(10, TimeUnit.SECONDS))
+    server.stop() // as a stopping container does, with the engine's own allowance
+    assertEquals("the push was dropped", 1, sent.get())
+  }
+
+  @Test
   fun `every route that calls another service waits apart from the notebook's own reads`() {
-    listOf(
-      "/v1/reconcile", "/v1/drive/backup", "/v1/calendar/push", "/v1/connections", "/v1/summary", "/v1/billing",
-      "/v1/billing/checkout", "/v1/auth/callback", "/v1/account", "/v1/notes/2026-10-06",
-    ).forEach { assertSame(it, HandlerThreads.outside, HandlerThreads.forPath(it)) }
+    listOf("/v1/connections", "/v1/billing", "/v1/billing/checkout", "/v1/auth/callback", "/v1/account", "/v1/notes/2026-10-06")
+      .forEach { assertSame(it, HandlerThreads.outside, HandlerThreads.forPath(it)) }
+    listOf("/v1/reconcile", "/v1/drive/backup", "/v1/calendar/push", "/v1/summary")
+      .forEach { assertSame(it, HandlerThreads.errands, HandlerThreads.forPath(it)) }
     listOf("/v1/plan", "/v1/scenarios", "/v1/capacity").forEach { assertSame(it, HandlerThreads.planning, HandlerThreads.forPath(it)) }
     listOf("/v1/today", "/v1/tasks", "/v1/tasks/t1", "/v1/plan/r1/apply", "/v1/plan/e1/undo", "/v1/plan-blocks", "/v1/billing/webhook", "/health/ready")
       .forEach { assertSame(it, HandlerThreads.own, HandlerThreads.forPath(it)) }

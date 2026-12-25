@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
  * everybody whose connection shared its thread wait for Google too, and one per core stopped
  * the whole service, liveness included.
  *
- * Three separate allowances rather than one: calls that wait on another company's server can
+ * Separate allowances rather than one: calls that wait on another company's server can
  * all be stuck for as long as its timeouts allow, and planning a big board holds a core and a
  * lot of memory. Neither may use up the threads that reading and writing the notebook needs.
  */
@@ -33,8 +33,15 @@ internal object HandlerThreads {
    */
   val own = Dispatchers.IO.limitedParallelism(Db.POOL_SIZE, "own")
 
-  /** Work that waits on somebody else's server. */
+  /** Work that waits on somebody else's server while a reader waits for a page. */
   val outside = Dispatchers.IO.limitedParallelism(64, "outside")
+
+  /**
+   * The long calls: a sync, a copy, a summary, a push to a phone. Apart from [outside], so
+   * that Google or Expo going silent on many people at once leaves notes, connections and
+   * billing their own threads.
+   */
+  val errands = Dispatchers.IO.limitedParallelism(64, "errands")
 
   /** The planner. More at once than there are cores finishes none sooner and only adds memory. */
   val planning = Dispatchers.IO.limitedParallelism(Runtime.getRuntime().availableProcessors().coerceAtLeast(2), "planning")
@@ -42,15 +49,13 @@ internal object HandlerThreads {
   private val OUTSIDE_PATHS =
     setOf(
       "/v1/auth/callback",
-      "/v1/reconcile",
-      "/v1/drive/backup",
-      "/v1/calendar/push",
       "/v1/connections",
-      "/v1/summary",
       "/v1/billing",
       "/v1/billing/checkout",
       "/v1/account",
     )
+
+  private val ERRAND_PATHS = setOf("/v1/reconcile", "/v1/drive/backup", "/v1/calendar/push", "/v1/summary")
 
   private val PLANNING_PATHS = setOf("/v1/plan", "/v1/scenarios", "/v1/capacity")
 
@@ -58,6 +63,7 @@ internal object HandlerThreads {
   fun forPath(path: String): CoroutineDispatcher =
     when {
       path in OUTSIDE_PATHS || path.startsWith("/v1/notes/") -> outside
+      path in ERRAND_PATHS -> errands
       path in PLANNING_PATHS -> planning
       else -> own
     }
@@ -78,15 +84,16 @@ internal fun Application.runHandlersOffTheEventLoop() {
 
 /**
  * Starts work nobody waits for: the answer to the request does not depend on it, so neither
- * its slowness nor its failure may reach the reader.
+ * its slowness nor its failure may reach the reader. Started on the application, whose stop
+ * waits a few seconds for it as it does for requests.
  */
-internal fun CoroutineScope.afterwards(work: () -> Unit): Job = launch(HandlerThreads.outside) { runCatching(work) }
+internal fun CoroutineScope.afterwards(work: () -> Unit): Job = launch(HandlerThreads.errands) { runCatching(work) }
 
 /**
  * Lets two requests for the same thing go one after the other and unrelated ones side by side.
- * One call thread used to do this by accident on a one-core server: two taps on Apply arriving
- * together both found the proposals unapplied and wrote the plan twice wherever there were more.
- * The waiting request suspends, so it holds no thread.
+ * One call thread used to do this by accident on a one-core server. The waiting request
+ * suspends, so it holds no thread. For work that spans calls to another company's server,
+ * where a database lock would hold a connection for as long as they take.
  */
 internal class Turns {
   private val locks = Array(1024) { Mutex() }

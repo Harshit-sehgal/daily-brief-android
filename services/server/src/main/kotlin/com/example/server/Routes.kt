@@ -90,7 +90,6 @@ import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
 import io.ktor.server.auth.authenticate
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.addJsonObject
@@ -115,8 +114,6 @@ fun Application.routes(config: Config) {
   val csrfTokens = CsrfTokens(config.sessionSecret)
   val oauthState = OAuthState(config.sessionSecret)
   val cache = PlanCache()
-  // The second of two applies of one run must find it applied, however close together they land.
-  val applyTurns = Turns()
 
   fun AuthenticationContext.rejectSession() {
     challenge("session", AuthenticationFailedCause.InvalidCredentials) { challenge, call ->
@@ -996,28 +993,31 @@ fun Application.routes(config: Config) {
         post("/plan/{runId}/apply") {
           val session = sessions.require(call)
           val runId = call.parameters["runId"] ?: error("runId required")
-          val (blocks, entryId) = applyTurns.of(runId).withLock {
-            val proposals = PlanStore.proposalsFor(session.workspaceId, runId)
-            if (proposals.isEmpty()) {
+          val proposals = PlanStore.proposalsFor(session.workspaceId, runId)
+          if (proposals.isEmpty()) {
+            call.respond(HttpStatusCode.NotFound, mapOf("error" to "no proposals for this run"))
+            return@post
+          }
+          val now = System.currentTimeMillis()
+          val projectProposals = proposals.map { Journal.ProjectProposal(it.projectId, it.proposal) }
+          val replacementBlocks = PlanStore.replacementBlocksFor(session.workspaceId, runId)
+          val claim = { conn: java.sql.Connection -> PlanStore.claimRun(conn, session.workspaceId, runId) }
+          val applied =
+            try {
+              if (replacementBlocks.isEmpty()) {
+                Journal.applyProposals(session.workspaceId, projectProposals, now, claim)
+              } else {
+                Journal.replaceProposals(session.workspaceId, replacementBlocks, projectProposals, now, claim)
+              }
+            } catch (_: PlanStore.AlreadyTaken) {
               call.respond(HttpStatusCode.NotFound, mapOf("error" to "no proposals for this run"))
               return@post
             }
-            val now = System.currentTimeMillis()
-            val projectProposals = proposals.map { Journal.ProjectProposal(it.projectId, it.proposal) }
-            val replacementBlocks = PlanStore.replacementBlocksFor(session.workspaceId, runId)
-            val written =
-              if (replacementBlocks.isEmpty()) {
-                Journal.applyProposals(session.workspaceId, projectProposals, now)
-              } else {
-                Journal.replaceProposals(session.workspaceId, replacementBlocks, projectProposals, now)
-                  ?: run {
-                    call.respond(HttpStatusCode.Conflict, mapOf("error" to "the schedule changed; replan before applying"))
-                    return@post
-                  }
-              }
-            PlanStore.markRun(session.workspaceId, runId, "accepted")
-            written
+          if (applied == null) {
+            call.respond(HttpStatusCode.Conflict, mapOf("error" to "the schedule changed; replan before applying"))
+            return@post
           }
+          val (blocks, entryId) = applied
           // Fire-and-forget: a committed plan is the one moment worth a phone's attention.
           // The plan is already saved, so the reader is not kept waiting while each phone is
           // told, and a push outage can never fail or slow an apply that already committed.
@@ -1527,6 +1527,24 @@ object PlanStore {
         listOf(status, workspaceId, runId),
       )
     }
+  }
+
+  /** Somebody else applied or rejected this run between our reading it and writing it. */
+  class AlreadyTaken : IllegalStateException("the run was already applied or rejected")
+
+  /**
+   * Marks a run applied, inside the transaction that writes its blocks: both happen or
+   * neither, and of two applies arriving together, at one server or at two, the second waits
+   * on the run's row and then finds nothing left to apply.
+   */
+  fun claimRun(conn: java.sql.Connection, workspaceId: String, runId: String) {
+    conn.execute("UPDATE plan_runs SET status = 'accepted' WHERE workspace_id = ? AND id = ?", listOf(workspaceId, runId))
+    val claimed =
+      conn.execute(
+        "UPDATE plan_proposals SET status = 'accepted' WHERE workspace_id = ? AND plan_run_id = ? AND status = 'proposed'",
+        listOf(workspaceId, runId),
+      )
+    if (claimed == 0) throw AlreadyTaken()
   }
 
   fun replacementBlocksFor(workspaceId: String, runId: String): List<ScheduledBlockWire> {
