@@ -11,6 +11,9 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.scrollable
 import com.example.ui.theme.InlineIconSize
 import com.example.ui.theme.Radius
 import androidx.compose.ui.geometry.Offset
@@ -31,6 +34,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -79,6 +83,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -111,14 +116,22 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.getScrollViewportLength
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -126,7 +139,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.GanttLayout
@@ -1198,6 +1213,7 @@ private fun GanttTable(
   }
   val horizontalScroll = rememberScrollState()
   val density = LocalDensity.current
+  val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
   var timelineViewportWidthPixels by remember { mutableIntStateOf(0) }
   val window = LocalWindowWidth.current
   // A label that breaks "Migrate" into "Migr / ate" is not a label. On the full page the column can
@@ -1296,26 +1312,44 @@ private fun GanttTable(
     }
     Box(
       modifier =
-        Modifier.fillMaxWidth().pointerInput(rangeDays, selectedMoveBlockId) {
-          // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
-          // buttons keep reporting the truth. Move mode owns the pointer instead.
-          if (selectedMoveBlockId != null) return@pointerInput
-          detectPinch { centroid, zoom ->
-            pinchScale *= zoom
-            val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
-            if (next != rangeDays) {
-              val timelineX = centroid.x - labelWidth.toPx() + horizontalScroll.value
-              onZoom(next, (timelineX / canvasWidthPixels).coerceIn(0f, 1f))
-              pinchScale = 1f
+        Modifier.fillMaxWidth()
+          // The sideways scroll is announced once, here, and not by each row. A screen reader pages
+          // the nearest scroller before it leaves it: with one per row, reading down the plan would
+          // drag the whole timeline sideways at every bar.
+          .semantics {
+            isTraversalGroup = true
+            horizontalScrollAxisRange =
+              ScrollAxisRange(
+                value = { horizontalScroll.value.toFloat() },
+                maxValue = { horizontalScroll.maxValue.toFloat() },
+              )
+            getScrollViewportLength { timelineViewportWidthPixels.toFloat() }
+            if (selectedMoveBlockId == null) {
+              scrollBy { x, _ -> horizontalScroll.dispatchRawDelta(x) != 0f }
             }
           }
-        }
+          .pointerInput(rangeDays, selectedMoveBlockId, rightToLeft) {
+            // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
+            // buttons keep reporting the truth. Move mode owns the pointer instead.
+            if (selectedMoveBlockId != null) return@pointerInput
+            detectPinch { centroid, zoom ->
+              pinchScale *= zoom
+              val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
+              if (next != rangeDays) {
+                val fromStart = if (rightToLeft) size.width - centroid.x else centroid.x
+                val timelineX = fromStart - labelWidth.toPx() + horizontalScroll.value
+                onZoom(next, (timelineX / canvasWidthPixels).coerceIn(0f, 1f))
+                pinchScale = 1f
+              }
+            }
+          }
     ) {
       GanttLinkOverlay(
         connectors = connectorPlan.connectors,
         slackBands = slackBands,
         canvasWidthPixels = canvasWidthPixels,
         horizontalOffset = { -horizontalScroll.value.toFloat() },
+        rightToLeft = rightToLeft,
         verticalOffset = {
           val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
           if (first == null || first.index >= rows.size) null
@@ -1338,7 +1372,9 @@ private fun GanttTable(
           key = { index, row -> row.listKey(index) },
           contentType = { _, row -> row::class },
         ) { _, row ->
-          Row(modifier = Modifier.fillMaxWidth()) {
+          KeepComposedWhile(row.holdsBlock(selectedMoveBlockId))
+          // A group, so a task is read as its name, its button and its bars before the next task.
+          Row(modifier = Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
             GanttLabelRow(
               row = row,
               formatter = formatter,
@@ -1351,7 +1387,11 @@ private fun GanttTable(
             Box(
               modifier =
                 Modifier.weight(1f)
-                  .horizontalScroll(horizontalScroll, enabled = selectedMoveBlockId == null)
+                  .sharedHorizontalScroll(
+                    state = horizontalScroll,
+                    enabled = selectedMoveBlockId == null,
+                    rightToLeft = rightToLeft,
+                  )
             ) {
               GanttCanvasRow(
                 focused = focused,
@@ -1393,6 +1433,57 @@ private fun GanttDisplayRow.listKey(index: Int): String =
     is GanttDisplayRow.FixedCommitment -> "event:${item.event.id}"
     is GanttDisplayRow.PlanTask -> "task:${layout.item.id}"
   }
+
+private fun GanttDisplayRow.holdsBlock(blockId: String?): Boolean =
+  blockId != null &&
+    this is GanttDisplayRow.PlanTask &&
+    layout.segments.any { it.block.id == blockId }
+
+/**
+ * Keeps this row alive while its block is being moved, wherever the list is scrolled to.
+ *
+ * Picking a block up opens the panel, and the panel takes its height from the list. A bar near the
+ * bottom is then outside the window, and a lazy list would dispose of it together with the drag the
+ * finger is still making.
+ */
+@Composable
+private fun KeepComposedWhile(needed: Boolean) {
+  val container = LocalPinnableContainer.current
+  DisposableEffect(container, needed) {
+    val pin = if (needed) container?.pin() else null
+    onDispose { pin?.release() }
+  }
+}
+
+/**
+ * One row's window onto the timeline. It follows and drives [state] like `horizontalScroll`, but
+ * leaves describing the scroll to the container, and measuring its extent to the date axis, which
+ * has the same width and is always composed.
+ */
+private fun Modifier.sharedHorizontalScroll(
+  state: ScrollState,
+  enabled: Boolean,
+  rightToLeft: Boolean,
+): Modifier =
+  clipToBounds()
+    .scrollable(
+      state = state,
+      orientation = Orientation.Horizontal,
+      enabled = enabled,
+      reverseDirection =
+        ScrollableDefaults.reverseDirection(
+          layoutDirection = if (rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr,
+          orientation = Orientation.Horizontal,
+          reverseScrolling = false,
+        ),
+    )
+    .layout { measurable, constraints ->
+      val content = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+      val width = content.width.coerceAtMost(constraints.maxWidth)
+      layout(width, content.height) {
+        content.placeRelativeWithLayer(-state.value.coerceIn(0, content.width - width), 0)
+      }
+    }
 
 /**
  * Two fingers zoom; one finger is left alone for the scrolls underneath.
@@ -1617,6 +1708,7 @@ private fun GanttLinkOverlay(
   slackBands: List<GanttSlackBand>,
   canvasWidthPixels: Float,
   horizontalOffset: () -> Float,
+  rightToLeft: Boolean,
   /** Where the first row's top sits, or null while the list has not been laid out. */
   verticalOffset: () -> Float?,
   modifier: Modifier = Modifier,
@@ -1628,13 +1720,15 @@ private fun GanttLinkOverlay(
   Canvas(modifier = modifier) {
     val originX = horizontalOffset()
     val originY = verticalOffset() ?: return@Canvas
+    // Bars are placed from the start edge, which is the right one in a right-to-left layout.
+    fun across(fromStart: Float) = if (rightToLeft) size.width - fromStart else fromStart
     slackBands.forEach { band ->
-      val left = originX + (band.fromPosition * canvasWidthPixels).toFloat()
-      val right = originX + (band.toPosition * canvasWidthPixels).toFloat()
+      val start = originX + (band.fromPosition * canvasWidthPixels).toFloat()
+      val end = originX + (band.toPosition * canvasWidthPixels).toFloat()
       drawRect(
         color = slackColor.copy(alpha = 0.12f),
-        topLeft = Offset(left, 0f),
-        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(1f), size.height),
+        topLeft = Offset(minOf(across(start), across(end)), 0f),
+        size = androidx.compose.ui.geometry.Size((end - start).coerceAtLeast(1f), size.height),
       )
     }
     connectors.forEach { connector ->
@@ -1647,9 +1741,9 @@ private fun GanttLinkOverlay(
       val alpha = if (connector.critical) 0.75f else 0.45f
       val elbow = if (connector.backwards) fromX + 8.dp.toPx() else (fromX + toX) / 2f
       listOf(
-        Offset(fromX, fromY) to Offset(elbow, fromY),
-        Offset(elbow, fromY) to Offset(elbow, toY),
-        Offset(elbow, toY) to Offset(toX, toY),
+        Offset(across(fromX), fromY) to Offset(across(elbow), fromY),
+        Offset(across(elbow), fromY) to Offset(across(elbow), toY),
+        Offset(across(elbow), toY) to Offset(across(toX), toY),
       )
         .forEach { (start, end) ->
           drawLine(color = color, start = start, end = end, strokeWidth = 2f, alpha = alpha)
