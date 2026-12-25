@@ -203,7 +203,7 @@ function usePlannerState() {
     ]);
     if (read !== reads.current) return;
     setProjects(ps);
-    setTasks(withUnsent(allTasks, ps));
+    setTasks(allTasks);
     setToday(td);
     setSchedule(planningSettings);
     setPortfolio(pf);
@@ -259,7 +259,7 @@ function usePlannerState() {
     const kept: Snapshot | null = loadSnapshot(workspaceId);
     if (kept) {
       setProjects((v) => v ?? kept.projects);
-      setTasks((v) => v ?? withUnsent(kept.tasks, kept.projects));
+      setTasks((v) => v ?? withUnsent(kept.tasks));
       setToday((v) => v ?? kept.today);
       setSchedule((v) => v ?? kept.schedule);
       setPortfolio((v) => v ?? kept.portfolio);
@@ -652,7 +652,7 @@ function usePlannerState() {
           effortMinutes: j.effortMinutes,
           dueAt: j.dueAt,
         };
-        return { projectId: j.project?.id ?? null, task };
+        return { projectId: j.project?.id ?? null, task, inboxId };
       });
       setError(null);
       setTasks((list) => [...written.map((w) => ({ ...w.task, boardId: w.projectId ?? inboxId })), ...(list ?? [])]);
@@ -773,7 +773,7 @@ function usePlannerState() {
           client.portfolio(),
         ]);
         setBoard(nextBoard);
-        setTasks(withUnsent(allTasks, projects ?? []));
+        setTasks(allTasks);
         setPortfolio(pf);
         touch();
         return true;

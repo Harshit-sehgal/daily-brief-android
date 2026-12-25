@@ -2,7 +2,8 @@
 
 import { ApiError, client } from "./api";
 import { loadOutbox, saveOutbox, type OutboxItem } from "./offline";
-import type { Project, Task } from "./types";
+
+export { withUnsent } from "./offline";
 
 export function sendJot({ projectId, task }: OutboxItem): Promise<unknown> {
   return projectId ? client.addProjectTask(projectId, task) : client.addTask(task);
@@ -20,16 +21,4 @@ export function refused(e: unknown): e is ApiError {
 /** The server has answered for a jot. Read afresh: more may have been written meanwhile. */
 export function crossOut(taskId: string) {
   saveOutbox(loadOutbox().filter((w) => w.task.id !== taskId));
-}
-
-/**
- * The tasks as last read, with the jots still waiting on top: those are part of the page, and
- * a page without them would look as if they were lost.
- */
-export function withUnsent(tasks: Task[], projects: Project[]): Task[] {
-  const inboxId = projects.find((x) => x.isDefault)?.id ?? "b1";
-  const unsent = loadOutbox()
-    .filter((w) => !tasks.some((t) => t.id === w.task.id))
-    .map((w) => ({ ...w.task, boardId: w.projectId ?? inboxId }));
-  return unsent.length > 0 ? [...unsent, ...tasks] : tasks;
 }
