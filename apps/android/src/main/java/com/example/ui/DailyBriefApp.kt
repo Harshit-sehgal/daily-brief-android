@@ -282,6 +282,10 @@ fun DailyBriefApp(
   }
   var backDestinationName by rememberSaveable { mutableStateOf<String?>(null) }
   val destination = remember(destinationName) { Destination.valueOf(destinationName) }
+  // Keyed on the destination, not the Plan's composition, so turning the phone keeps the question.
+  LaunchedEffect(destination) {
+    if (destination != Destination.Plan) viewModel.abandonPlanning()
+  }
   val launchRoot = remember(launchRootName) { Destination.valueOf(launchRootName) }
   var editing by rememberSaveable(stateSaver = NullableEventDraftSaver) {
     mutableStateOf<EventDraft?>(null)
