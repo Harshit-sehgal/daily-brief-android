@@ -192,6 +192,7 @@ class BriefingAndReminderReceiver : BroadcastReceiver() {
   }
 
   private fun showReminder(context: Context, id: String, title: String, timeLabel: String) {
+    Log.i("ALARMFIRE", "FIRED|${System.currentTimeMillis()}|$id|$title|$timeLabel")
     if (title.isBlank()) return
     val body = if (timeLabel.isBlank()) "Starting soon." else "Starts at $timeLabel."
     notify(
