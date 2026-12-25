@@ -7,6 +7,8 @@ import com.example.data.model.BriefingEvent
 import com.example.data.model.EventSource
 import com.example.data.prefs.SettingKeys
 import com.example.data.repository.BriefingRepository
+import com.example.data.repository.PlanRepository
+import com.example.data.repository.PlanUndoStatus
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -34,6 +36,7 @@ class BoardCrudInstrumentedTest {
   private val eventId = "manual_board_crud_${System.nanoTime()}"
   private lateinit var boardsBefore: String
   private lateinit var activeBefore: String
+  private var largeMutationId: String? = null
 
   @Before
   fun rememberExistingSetup() = runBlocking {
@@ -44,6 +47,10 @@ class BoardCrudInstrumentedTest {
   @After
   fun restoreSetup() = runBlocking {
     database.eventDao().deleteEventById(eventId)
+    val db = database.openHelper.writableDatabase
+    // By statement: these undo entries are too large to read back in one row.
+    db.execSQL("DELETE FROM briefing_events WHERE id LIKE ?", arrayOf("many_$eventId%"))
+    largeMutationId?.let { db.execSQL("DELETE FROM plan_mutations WHERE id = ?", arrayOf(it)) }
     listOf("Work trip", "Renamed trip").forEach {
       repository.deleteSetting(SettingKeys.columnsForBoard(it))
     }
@@ -158,6 +165,42 @@ class BoardCrudInstrumentedTest {
     assertFalse("A column cannot take a name already in use", repository.renameColumn("Up next", "Done"))
     assertEquals("Up next", storedEvent()?.kanbanStatus)
   }
+
+  /** More events than the 999 variables that SQLite allowed in one query before Android 12. */
+  @Test
+  fun aColumnOfFifteenHundredEventsCanBeRenamedAndUndone() = runBlocking {
+    repository.createBoard("Work trip")
+    val events =
+      (0 until 1_500).map { i ->
+        BriefingEvent(
+          id = "many_${eventId}_$i",
+          title = "Event $i",
+          startTime = 1_000L * i,
+          endTime = 1_000L * i + 500L,
+          source = EventSource.MANUAL,
+          description = "d".repeat(700),
+          isDeadline = false,
+          isUrgent = false,
+          kanbanBoard = "Work trip",
+          kanbanStatus = "To Do",
+        )
+      }
+    database.eventDao().insertEvents(events)
+
+    val renamed = repository.renameColumnWithUndo("To Do", "Up next")
+    assertTrue(renamed.value)
+    val mutationId = requireNotNull(renamed.mutationId)
+    largeMutationId = mutationId
+    assertEquals(1_500, eventsIn("Up next").size)
+    assertEquals(0, eventsIn("To Do").size)
+
+    assertEquals(PlanUndoStatus.UNDONE, PlanRepository(context).undoMutation(mutationId).status)
+    assertEquals(events.associateBy(BriefingEvent::id), eventsIn("To Do").associateBy(BriefingEvent::id))
+    assertEquals(0, eventsIn("Up next").size)
+  }
+
+  private suspend fun eventsIn(column: String) =
+    database.eventDao().getEventsForBoardColumnSync("Work trip", column)
 
   @Test
   fun aBoardKeepsAtLeastOneColumn() = runBlocking {
