@@ -3,6 +3,7 @@ import * as SecureStore from "expo-secure-store";
 
 import { cacheKeys, readCache, writeCache } from "./offline-cache";
 import { resolveApiBase } from "./api-config";
+import { withDeadline } from "./saved-first";
 import type {
   CachedBoard,
   CachedPlanningSettings,
@@ -107,6 +108,12 @@ export class OfflineError extends Error {
   }
 }
 
+/** How long a read may stay silent before the screen falls back to its saved copy. The body
+ *  gets longer than the first byte because a large page on 3G is slow, not stuck. Writes have
+ *  no deadline: giving up on one would not say whether the server had already acted on it. */
+const FIRST_BYTE_MS = 20_000;
+const BODY_MS = 120_000;
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const session = await savedSession();
   const headers: Record<string, string> = {
@@ -114,9 +121,16 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   };
   if (init?.body) headers["Content-Type"] = "application/json";
   if (session) headers["Authorization"] = `Bearer ${session.token}`;
+  const isRead = (init?.method ?? "GET") === "GET";
+  const controller = new AbortController();
+  const expire = () => {
+    controller.abort();
+    return new OfflineError();
+  };
   let res: Response;
   try {
-    res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+    const request = fetch(`${API_BASE}${path}`, { ...init, headers, signal: controller.signal });
+    res = await (isRead ? withDeadline(request, FIRST_BYTE_MS, expire) : request);
   } catch {
     throw new OfflineError();
   }
@@ -130,7 +144,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, res.status);
   }
-  return (await res.json()) as T;
+  const body = res.json() as Promise<T>;
+  return isRead ? withDeadline(body, BODY_MS, expire) : body;
 }
 
 /** A read with the offline-first posture: refresh the cache on success; on a server or
@@ -147,6 +162,14 @@ async function cachedRead<T>(key: string, fetchFresh: () => Promise<T>): Promise
     if (entry) return { data: entry.payload as T, stale: true, savedAt: entry.savedAt };
     throw e;
   }
+}
+
+/** The copy a cached read last kept, without asking the server. Null when there is none. */
+async function savedCopy<T>(keyOf: (keys: ReturnType<typeof cacheKeys>) => string): Promise<T | null> {
+  const s = await savedSession();
+  if (!s) return null;
+  const entry = await readCache(keyOf(cacheKeys(s.workspaceId)));
+  return entry ? (entry.payload as T) : null;
 }
 
 export type CachedRead<T> = { data: T; stale: boolean; savedAt: number };
@@ -278,6 +301,25 @@ export const client = {
     const s = await savedSession();
     if (!s) throw new OfflineError();
     return cachedRead(cacheKeys(s.workspaceId).board(projectId), () => this.board(projectId));
+  },
+
+  /** The kept day, only while it still is today: the server cuts its day at UTC midnight, and
+   *  yesterday's schedule under a "Today" heading would be worse than a short wait. */
+  async todaySaved(): Promise<TodayResponse | null> {
+    const kept = await savedCopy<TodayResponse>((k) => k.today);
+    return kept?.date === new Date().toISOString().slice(0, 10) ? kept : null;
+  },
+
+  projectsSaved(): Promise<Project[] | null> {
+    return savedCopy((k) => k.projects);
+  },
+
+  boardSaved(projectId: string): Promise<Board | null> {
+    return savedCopy((k) => k.board(projectId));
+  },
+
+  portfolioSaved(): Promise<PortfolioResponse | null> {
+    return savedCopy((k) => k.portfolio);
   },
 
   summary(): Promise<SummaryResponse> {

@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
@@ -15,6 +15,7 @@ import { MinimumTouchTarget, Radius, Space } from "@/constants/palette";
 import { C } from "@/constants/theme";
 import { ApiError, client, savedSession } from "@/lib/api";
 import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks } from "@/lib/planner-contract";
+import { savedThenFresh } from "@/lib/saved-first";
 import type {
   Board,
   CapacityResponse,
@@ -65,6 +66,10 @@ function newTaskId(): string {
   return `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function defaultProject(projects: Project[]): string | null {
+  return projects.find((p) => p.isDefault)?.id ?? projects[0]?.id ?? null;
+}
+
 export default function PlannerScreen() {
   const router = useRouter();
   const [session, setSession] = useState<{ token: string; workspaceId: string } | null>(null);
@@ -87,11 +92,34 @@ export default function PlannerScreen() {
   const [capacity, setCapacity] = useState<CapacityResponse | null>(null);
   const [capacityBusy, setCapacityBusy] = useState(false);
 
-  const loadBoard = useCallback(async (projectId: string) => {
-    const cached = await client.boardCached(projectId);
-    setBoard(cached.data);
-    return cached.stale;
+  // Which project the reader is on, readable from a request that started before they moved.
+  const selected = useRef<string | null>(null);
+  const shownBoard = useRef<string | null>(null);
+
+  const select = useCallback((id: string | null) => {
+    selected.current = id;
+    setSelectedId(id);
   }, []);
+
+  /** A slow answer for a project the reader has since left must not replace the one they are on. */
+  const showBoard = useCallback((projectId: string, next: Board) => {
+    if (selected.current !== projectId) return;
+    shownBoard.current = projectId;
+    setBoard(next);
+  }, []);
+
+  const loadBoard = useCallback(
+    async (projectId: string) => {
+      const cached = await savedThenFresh(
+        () => (shownBoard.current === projectId ? Promise.resolve(null) : client.boardSaved(projectId)),
+        () => client.boardCached(projectId),
+        (copy) => showBoard(projectId, copy),
+      );
+      showBoard(projectId, cached.data);
+      return cached.stale;
+    },
+    [showBoard],
+  );
 
   const refresh = useCallback(async () => {
     const s = await savedSession();
@@ -100,21 +128,43 @@ export default function PlannerScreen() {
       return;
     }
     setSession(s);
+    // None of these reads needs another's answer, and on a phone every wait is a round trip,
+    // so they leave together.
+    const planning = Promise.all([
+      client.listProjectsCached(),
+      client.listTasksCached(),
+      client.planningSettingsCached(),
+    ]);
+    const blocks = client.planBlocks();
+    const strip = client.portfolioCached();
+    // Each is awaited below; this only keeps an early failure from being reported as unhandled.
+    for (const read of [planning, blocks, strip]) read.catch(() => undefined);
     try {
-      const [ps, workspaceTasks, planningSettings] = await Promise.all([
-        client.listProjectsCached(),
-        client.listTasksCached(),
-        client.planningSettingsCached(),
-      ]);
+      // On the first open, show the pages this device kept. The task set, the schedule and
+      // the blocks deliberately do not come from there: Plan stays off until they are read.
+      if (selected.current === null) {
+        const [keptProjects, keptStrip] = await Promise.all([client.projectsSaved(), client.portfolioSaved()]);
+        if (keptProjects) {
+          setProjects(keptProjects);
+          select(defaultProject(keptProjects));
+          setPortfolio(keptStrip);
+        }
+      }
+      const early = selected.current;
+      const earlyBoard = early ? loadBoard(early) : null;
+      earlyBoard?.catch(() => undefined);
+
+      const [ps, workspaceTasks, planningSettings] = await planning;
       setProjects(ps.data);
       setTasks(workspaceTasks.data);
       setSchedule(planningSettings.data);
-      const first = ps.data.find((p) => p.isDefault)?.id ?? ps.data[0]?.id ?? null;
-      setSelectedId((current) => (current && ps.data.some((p) => p.id === current) ? current : first));
+      const current = selected.current;
+      const open = current && ps.data.some((p) => p.id === current) ? current : defaultProject(ps.data);
+      if (open !== current) select(open);
       let staleNow = ps.stale || workspaceTasks.stale || planningSettings.stale;
-      if (first) staleNow = (await loadBoard(first)) || staleNow;
+      if (open) staleNow = (await (open === early && earlyBoard ? earlyBoard : loadBoard(open))) || staleNow;
       try {
-        setPlanBlocks(await client.planBlocks());
+        setPlanBlocks(await blocks);
         setPlanBlocksFresh(true);
       } catch (e) {
         // A missing/stale block snapshot must never be used for a server Apply. Keep
@@ -125,7 +175,7 @@ export default function PlannerScreen() {
       }
       // The strip is a view, not a control: a portfolio failure must not blank the board.
       try {
-        const portfolio = await client.portfolioCached();
+        const portfolio = await strip;
         setPortfolio(portfolio.data);
         staleNow = portfolio.stale || staleNow;
       } catch {
@@ -135,7 +185,7 @@ export default function PlannerScreen() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "load failed");
     }
-  }, [router, loadBoard]);
+  }, [router, loadBoard, select]);
 
   useFocusEffect(
     useCallback(() => {
@@ -173,7 +223,7 @@ export default function PlannerScreen() {
   }
 
   async function selectProject(id: string) {
-    setSelectedId(id);
+    select(id);
     setRun(null);
     setError(null);
     try {
@@ -375,60 +425,11 @@ export default function PlannerScreen() {
       {stale ? (
         <Text style={styles.stale}>Offline — showing saved data. Plan, Apply and edits need the server.</Text>
       ) : null}
-      {board
-        ? board.stages.map((stage) => {
-            const stageTasks = board.tasks.filter((t) => (t.columnId ?? null) === stage.id);
-            if (stageTasks.length === 0) return null;
-            return (
-              <View key={stage.id}>
-                <Text style={styles.stageTitle}>{stage.name}</Text>
-                {stageTasks.map((t) => (
-                  <View key={t.id} style={styles.taskRow}>
-                    <Text style={styles.taskTitle}>{t.title}</Text>
-                    <Text style={styles.taskMeta}>
-                      {t.effortMinutes != null ? `${t.effortMinutes}m` : "no estimate"}
-                    </Text>
-                  </View>
-                ))}
-              </View>
-            );
-          })
-        : null}
+      {board ? <BoardTasks board={board} /> : null}
 
-      {portfolio ? (
-        <View style={styles.portfolio}>
-          <Text style={styles.sectionTitle}>This week</Text>
-          {portfolio.rows
-            .filter((r) => r.weekBlocks.length > 0)
-            .map((r) => (
-              <View key={r.projectId} style={styles.portfolioRow}>
-                <Text numberOfLines={1} style={styles.portfolioLabel}>
-                  {r.projectName}
-                </Text>
-                <View style={styles.portfolioStrip}>
-                  {r.weekBlocks.map((b) => {
-                    const { left, width } = barSpan(b.startAt, b.endAt);
-                    return (
-                      <View
-                        key={`${b.itemId}-${b.startAt}`}
-                        style={[styles.portfolioBar, { left: `${left}%`, width: `${width}%` }]}
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          <Text style={styles.portfolioNote}>{portfolio.note}</Text>
-        </View>
-      ) : null}
+      {portfolio ? <PortfolioWeek portfolio={portfolio} /> : null}
 
-      {portfolio && board ? (
-        <WeekGantt
-          tasks={board.tasks}
-          blocks={portfolio.rows.find((r) => r.projectId === selectedId)?.weekBlocks ?? []}
-          projectName={portfolio.rows.find((r) => r.projectId === selectedId)?.projectName ?? "This project"}
-        />
-      ) : null}
+      {portfolio && board ? <WeekGantt tasks={board.tasks} portfolio={portfolio} projectId={selectedId} /> : null}
 
       <View style={styles.addRow}>
         <TextInput
@@ -451,7 +452,13 @@ export default function PlannerScreen() {
         disabled={busy || (tasks?.length ?? 0) === 0}
       >
         <Text style={styles.primaryText}>
-          {busy ? "Planning…" : planBlocksFresh && planBlocks.length > 0 ? "Replan my week" : "Plan my week"}
+          {busy
+            ? "Planning…"
+            : board && tasks === null && !error
+              ? "Updating…"
+              : planBlocksFresh && planBlocks.length > 0
+                ? "Replan my week"
+                : "Plan my week"}
         </Text>
       </Pressable>
 
@@ -464,28 +471,7 @@ export default function PlannerScreen() {
       {run ? (
         <View style={styles.proposal}>
           <Text style={styles.sectionTitle}>Proposal</Text>
-          {run.result.proposals.map((p) => {
-            const task = tasks?.find((t) => t.id === p.itemId) ?? board?.tasks.find((t) => t.id === p.itemId);
-            return (
-              <View key={p.itemId} style={styles.card}>
-                <Text style={styles.cardTime}>
-                  {formatTime(p.startAt)}–{formatTime(p.endAt)}
-                </Text>
-                <View style={styles.cardBody}>
-                  <Text style={styles.cardTitle}>{task?.title ?? p.itemId}</Text>
-                  <Text style={styles.cardReason}>{p.reason}</Text>
-                </View>
-              </View>
-            );
-          })}
-          {run.result.unplaced.map((u) => {
-            const task = tasks?.find((t) => t.id === u.itemId) ?? board?.tasks.find((t) => t.id === u.itemId);
-            return (
-              <Text key={u.itemId} style={styles.unplaced}>
-                {task?.title ?? u.itemId}: {u.reason}
-              </Text>
-            );
-          })}
+          <ProposalRows run={run} tasks={tasks} boardTasks={board?.tasks ?? null} />
           <Text style={styles.health}>{run.result.health.assessment}</Text>
           <View style={styles.proposalActions}>
             {!isPreview ? (
@@ -529,7 +515,7 @@ export default function PlannerScreen() {
           <Pressable
             style={styles.capacityButton}
             onPress={askCapacity}
-            disabled={capacityBusy || (board?.tasks.length ?? 0) === 0}
+            disabled={capacityBusy || tasks === null || (board?.tasks.length ?? 0) === 0}
           >
             <Text style={styles.capacityButtonText}>{capacityBusy ? "Checking…" : "Check"}</Text>
           </Pressable>
@@ -559,10 +545,117 @@ export default function PlannerScreen() {
   );
 }
 
+/*
+ * The lists below are memoised, and the rows take only the words they print. The screen holds
+ * the add box's text, so without this one letter typed redrew every task, bar and proposal,
+ * and a server answer identical to the kept copy redrew them all again.
+ */
+
+const TaskRow = memo(function TaskRow({ title, meta }: { title: string; meta: string }) {
+  return (
+    <View style={styles.taskRow}>
+      <Text style={styles.taskTitle}>{title}</Text>
+      <Text style={styles.taskMeta}>{meta}</Text>
+    </View>
+  );
+});
+
+const BoardTasks = memo(function BoardTasks({ board }: { board: Board }) {
+  return board.stages.map((stage) => {
+    const stageTasks = board.tasks.filter((t) => (t.columnId ?? null) === stage.id);
+    if (stageTasks.length === 0) return null;
+    return (
+      <View key={stage.id}>
+        <Text style={styles.stageTitle}>{stage.name}</Text>
+        {stageTasks.map((t) => (
+          <TaskRow
+            key={t.id}
+            title={t.title}
+            meta={t.effortMinutes != null ? `${t.effortMinutes}m` : "no estimate"}
+          />
+        ))}
+      </View>
+    );
+  });
+});
+
+const PortfolioWeek = memo(function PortfolioWeek({ portfolio }: { portfolio: PortfolioResponse }) {
+  return (
+    <View style={styles.portfolio}>
+      <Text style={styles.sectionTitle}>This week</Text>
+      {portfolio.rows
+        .filter((r) => r.weekBlocks.length > 0)
+        .map((r) => (
+          <View key={r.projectId} style={styles.portfolioRow}>
+            <Text numberOfLines={1} style={styles.portfolioLabel}>
+              {r.projectName}
+            </Text>
+            <View style={styles.portfolioStrip}>
+              {r.weekBlocks.map((b) => {
+                const { left, width } = barSpan(b.startAt, b.endAt);
+                return (
+                  <View
+                    key={`${b.itemId}-${b.startAt}`}
+                    style={[styles.portfolioBar, { left: `${left}%`, width: `${width}%` }]}
+                  />
+                );
+              })}
+            </View>
+          </View>
+        ))}
+      <Text style={styles.portfolioNote}>{portfolio.note}</Text>
+    </View>
+  );
+});
+
+const ProposalRows = memo(function ProposalRows({
+  run,
+  tasks,
+  boardTasks,
+}: {
+  run: PlanRun;
+  tasks: Task[] | null;
+  boardTasks: Task[] | null;
+}) {
+  // The workspace's own set is written last, so it wins where both name a task.
+  const titles = new Map([...(boardTasks ?? []), ...(tasks ?? [])].map((t) => [t.id, t.title]));
+  return (
+    <>
+      {run.result.proposals.map((p) => (
+        <View key={p.itemId} style={styles.card}>
+          <Text style={styles.cardTime}>
+            {formatTime(p.startAt)}–{formatTime(p.endAt)}
+          </Text>
+          <View style={styles.cardBody}>
+            <Text style={styles.cardTitle}>{titles.get(p.itemId) ?? p.itemId}</Text>
+            <Text style={styles.cardReason}>{p.reason}</Text>
+          </View>
+        </View>
+      ))}
+      {run.result.unplaced.map((u) => (
+        <Text key={u.itemId} style={styles.unplaced}>
+          {titles.get(u.itemId) ?? u.itemId}: {u.reason}
+        </Text>
+      ))}
+    </>
+  );
+});
+
 /** A week Gantt for the selected project: one row per task, bars placed across the week by
  *  the portfolio's weekBlocks, joined to task titles from the board. A view only — nothing
  *  here writes; a portfolio failure leaves it absent. */
-function WeekGantt({ tasks, blocks, projectName }: { tasks: Task[]; blocks: PortfolioResponse["rows"][number]["weekBlocks"]; projectName: string }) {
+const WeekGantt = memo(function WeekGantt({
+  tasks,
+  portfolio,
+  projectId,
+}: {
+  tasks: Task[];
+  portfolio: PortfolioResponse;
+  projectId: string | null;
+}) {
+  const row = portfolio.rows.find((r) => r.projectId === projectId);
+  const blocks = row?.weekBlocks ?? [];
+  const projectName = row?.projectName ?? "This project";
   const weekLabels = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
   const byTask = new Map<string, typeof blocks>();
   for (const b of blocks) {
@@ -602,7 +695,7 @@ function WeekGantt({ tasks, blocks, projectName }: { tasks: Task[]; blocks: Port
       ))}
     </View>
   );
-}
+});
 
 function formatTime(epochMs: number): string {
   const d = new Date(epochMs);

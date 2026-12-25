@@ -1,5 +1,5 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { Radius, Space } from "@/constants/palette";
@@ -7,6 +7,7 @@ import { Radius, Space } from "@/constants/palette";
 import { C } from "@/constants/theme";
 import { hm, ui } from "@/constants/ui";
 import { client, savedSession } from "@/lib/api";
+import { savedThenFresh } from "@/lib/saved-first";
 import type { ExternalEvent, SummaryResponse, TodayBlock, TodayResponse } from "@/lib/types";
 
 function formatTime(epochMs: number): string {
@@ -86,6 +87,8 @@ export default function TodayScreen() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const opened = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -94,12 +97,21 @@ export default function TodayScreen() {
         return;
       }
       setError(null);
-      const cached = await client.todayCached();
+      setUpdating(true);
+      // Only the first open shows the kept day; after that the screen already has one.
+      const cached = await savedThenFresh(
+        () => (opened.current ? Promise.resolve(null) : client.todaySaved()),
+        () => client.todayCached(),
+        setToday,
+      );
+      opened.current = true;
       setToday(cached.data);
       setStale(cached.stale);
       setSummary(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "load failed");
+    } finally {
+      setUpdating(false);
     }
   }, [router]);
 
@@ -176,7 +188,10 @@ export default function TodayScreen() {
     <ScrollView style={ui.screen} contentContainerStyle={ui.content}>
       <View style={styles.head}>
         <View style={styles.headText}>
-          <Text style={ui.eyebrow}>{today.date}</Text>
+          <Text style={ui.eyebrow}>
+            {today.date}
+            {updating ? " · updating…" : ""}
+          </Text>
           <Text style={ui.h1}>Today</Text>
         </View>
         <Pressable style={ui.btnQuiet} onPress={syncCalendar} disabled={busy} accessibilityRole="button">
