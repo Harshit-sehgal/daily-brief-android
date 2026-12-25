@@ -59,7 +59,7 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithTag("calendar_view_switcher").assertIsDisplayed()
     composeRule.onNodeWithText("Agenda").assertIsDisplayed()
     composeRule.onNodeWithText("Timeline").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("timeline_grid").assertIsDisplayed()
+    waitUntilDisplayed("timeline_grid")
     composeRule.onNodeWithContentDescription("Search and commands").assertIsDisplayed()
     composeRule.onNodeWithContentDescription("Open settings").assertIsDisplayed()
   }
@@ -83,7 +83,7 @@ class AppJourneyInstrumentedTest {
 
     composeRule.onNodeWithTag("plan_view_switcher").assertIsDisplayed()
     composeRule.onNodeWithText("Gantt").assertIsDisplayed().performClick()
-    composeRule.onNodeWithTag("screen_gantt").assertIsDisplayed()
+    waitUntilDisplayed("screen_gantt")
     listOf(7, 30, 90).forEach { days ->
       composeRule.onNodeWithTag("gantt_range_$days").assertIsDisplayed()
     }
@@ -95,14 +95,12 @@ class AppJourneyInstrumentedTest {
 
     composeRule.onNodeWithTag("tab_Plan").performClick()
     composeRule.onNodeWithText("Gantt").performClick()
-    composeRule.onNodeWithTag("screen_gantt").assertIsDisplayed()
+    waitUntilDisplayed("screen_gantt")
     composeRule.onNodeWithTag("add_task").performClick()
     composeRule.onNodeWithTag("task_title").performTextInput(title)
     composeRule.onNodeWithTag("task_save").performScrollTo().assertIsEnabled().performClick()
 
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      composeRule.onAllNodes(hasTestTag("screen_plan_outline")).fetchSemanticsNodes().size == 1
-    }
+    waitUntilDisplayed("screen_plan_outline")
     composeRule.onNode(hasTestTag("plan_item") and hasText(title)).assertIsDisplayed().performClick()
     composeRule.onNodeWithTag("task_delete").performScrollTo().performClick()
     composeRule.onNodeWithTag("task_delete_confirm").performClick()
@@ -120,9 +118,7 @@ class AppJourneyInstrumentedTest {
 
     composeRule.onNodeWithTag("tab_Plan").performClick()
     composeRule.onNodeWithText("Outline").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
-      composeRule.onAllNodes(hasTestTag("screen_plan_outline")).fetchSemanticsNodes().size == 1
-    }
+    waitUntilDisplayed("screen_plan_outline")
 
     composeRule.onNodeWithTag("add_task").performClick()
     composeRule.onNodeWithTag("task_editor").assertIsDisplayed()
@@ -151,7 +147,7 @@ class AppJourneyInstrumentedTest {
     // The Board's "Schedule" button duplicated the Gantt tab directly above it, so the tab is the
     // only way now — which is also the way a person would look for it.
     composeRule.onNodeWithText("Gantt").performClick()
-    composeRule.onNodeWithTag("screen_gantt").assertIsDisplayed()
+    waitUntilDisplayed("screen_gantt")
     composeRule
       .onNodeWithContentDescription("Add schedule block for $title")
       .performScrollTo()
@@ -455,6 +451,10 @@ class AppJourneyInstrumentedTest {
     composeRule.onNodeWithContentDescription("Previous day").performClick()
   }
 
+  /**
+   * Choosing a view writes a setting, and the new view appears when that write comes back from the
+   * database. Asserting straight after the click passes only when the database wins that race.
+   */
   private fun waitUntilDisplayed(tag: String, timeoutMillis: Long = 15_000) {
     composeRule.waitUntil(timeoutMillis = timeoutMillis) {
       runCatching { composeRule.onNodeWithTag(tag).assertIsDisplayed() }.isSuccess
