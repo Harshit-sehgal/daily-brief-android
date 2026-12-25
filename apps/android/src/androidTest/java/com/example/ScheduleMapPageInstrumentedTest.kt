@@ -103,9 +103,24 @@ class ScheduleMapPageInstrumentedTest {
     )
 
     // Cancel leaves the schedule exactly as it was, and the page is still a page.
+    fun look(at: String): String {
+      val c = composeRule.onAllNodes(hasTestTag("gantt_move_cancel")).fetchSemanticsNodes()
+      val st = composeRule.onAllNodes(hasTestTag("gantt_move_status")).fetchSemanticsNodes()
+      val scr = composeRule.onAllNodes(hasTestTag("screen_gantt")).fetchSemanticsNodes()
+      return "CANCELDUMP $at cancel=${c.map { it.boundsInRoot }} size=${c.map { it.size }} pos=${c.map { it.positionInRoot }} screen=${scr.map { it.boundsInRoot }} status=${st.map { it.config }}"
+    }
+    val before = look("before")
     composeRule.onNodeWithTag("gantt_move_cancel").performClick()
-    composeRule.waitUntil(timeoutMillis = 10_000) {
+    val after = look("after")
+    val gone = runCatching { composeRule.waitUntil(timeoutMillis = 10_000) {
       composeRule.onAllNodes(hasTestTag("gantt_move_mode")).fetchSemanticsNodes().isEmpty()
+    } }
+    if (gone.isFailure) {
+      val late = look("late")
+      composeRule.onNodeWithTag("gantt_move_cancel").performClick()
+      composeRule.waitForIdle()
+      println("$before\n$after\n$late\n${look("second click")}")
+      throw AssertionError("$before\n$after\n$late\n${look("second click")}")
     }
     assertEquals(
       original.startAt,
