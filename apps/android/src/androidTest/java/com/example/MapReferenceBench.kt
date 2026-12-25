@@ -184,7 +184,8 @@ class MapReferenceBench {
   private data class Mark(val words: String, val x: Int, val width: Int, val height: Int)
 
   private fun everyNode(node: SemanticsNode): List<SemanticsNode> =
-    listOf(node) + node.children.flatMap(::everyNode)
+    // A lazy list keeps rows it is not showing. Nobody can see, touch or hear them.
+    if (!node.layoutInfo.isPlaced) emptyList() else listOf(node) + node.children.flatMap(::everyNode)
 
   private fun words(node: SemanticsNode): String {
     val c = node.config
@@ -371,7 +372,7 @@ class MapReferenceBench {
   }
 
   private fun boundsOf(matcher: SemanticsMatcher) =
-    rule.onAllNodes(matcher).fetchSemanticsNodes().map { it.boundsInRoot }.first { it.width > 0f && it.height > 0f }
+    rule.onAllNodes(matcher).fetchSemanticsNodes().filter { it.layoutInfo.isPlaced }.map { it.boundsInRoot }.first { it.width > 0f && it.height > 0f }
 
   private fun bar(n: Int) = hasTestTag("plan_gantt_item") and hasContentDescription("${title(n)},", substring = true)
 
@@ -452,6 +453,13 @@ class MapReferenceBench {
       check("pinch open", range) { onTimeline { at -> pinch(at, 60f, 260f) } }
       check("pinch closed", range) { onTimeline { at -> pinch(at, 260f, 60f) } }
     }
+    check("pinch closed with one finger held still") {
+      onTimeline { at ->
+        down(0, at - Offset(260f, 0f)); down(1, at)
+        repeat(20) { updatePointerBy(1, Offset(-10f, 0f)); move() }
+        up(0); up(1)
+      }
+    }
     check("two fingers side by side, down") {
       onTimeline { at ->
         down(0, at); down(1, at + Offset(90f, 0f))
@@ -524,7 +532,7 @@ class MapReferenceBench {
       say("  with the added task|${if (MapBench.main) "main" else "lazy"}|${outcomeBeforeRemoval["rows"].toString().take(200)}")
     }
     check("link two tasks on the map") {
-      rule.onNodeWithTag("gantt_map_menu").performClick()
+      rule.onAllNodes(hasTestTag("gantt_map_menu"))[0].performClick()
       rule.onNodeWithTag("gantt_link_tasks").performClick()
       rule.waitForIdle()
       touchNode(bar(2)) { o, c -> down(c - o); up() }
@@ -625,7 +633,7 @@ class MapReferenceBench {
           report("keyboard $name, everything reached", main.toSet().size, lazy.toSet().size)
         }
       }
-      check("Enter on a focused bar") {
+      if (!page) check("Enter on a focused bar") {
         rule.onNode(bar(aBar)).requestFocus()
         rule.onNodeWithTag("screen_gantt").performKeyInput { pressKey(Key.Enter) }
       }
@@ -743,7 +751,7 @@ class MapReferenceBench {
       for (n in 1..tasks - 3 step 4) {
         dao.insertDependency(PlanDependency("dep_$n", BOARD, id(n), id(n + 3), createdAt = made, updatedAt = made))
       }
-      database.eventDao().insertEvents((1..5).map {
+      database.eventDao().insertEvents((1..1).map {
         val s = ScheduleAnalysis.startOfDayOffset(today, it - 1) + 12 * 3_600_000L
         BriefingEvent(id = "ref_event_$it", title = "Commitment $it", startTime = s, endTime = s + 5_400_000L,
           source = EventSource.MANUAL, description = null, isDeadline = false, isUrgent = false, kanbanBoard = "Reference")

@@ -1580,8 +1580,12 @@ private fun GanttCanvas(
   val colors = MaterialTheme.colorScheme
   // Rows are laid out in a column of known heights, so where each bar sits is arithmetic rather
   // than measurement. Doing it here keeps the link drawing in one place instead of per row.
+  val benchDensity = LocalDensity.current
+  // What a row really takes, in whole pixels with its divider.
+  fun taken(row: GanttDisplayRow): Float =
+    with(benchDensity) { (displayRowHeight(row).roundToPx() + 1.dp.roundToPx()) / this.density }
   val rowGeometry =
-    remember(rows) {
+    remember(rows, MapBench.countDividers) {
       var top = 0f
       rows.mapNotNull { row ->
         val height = displayRowHeight(row).value
@@ -1595,7 +1599,7 @@ private fun GanttCanvas(
               endPosition = task.layout.segments.maxOfOrNull { it.endPosition },
             )
           }
-        top += height + if (MapBench.countDividers) 1f else 0f
+        top += if (MapBench.countDividers) taken(row) else height
         geometry
       }
     }
@@ -1612,7 +1616,7 @@ private fun GanttCanvas(
       GanttDependencyPaths.slackBands(rowGeometry, slackMinutesByItemId, rangeMinutes)
     }
   LaunchedEffect(connectorPlan) { onConnectorsPlanned(connectorPlan) }
-  val totalHeight = remember(rows) { rows.fold(0.dp) { total, row -> total + displayRowHeight(row) + (if (MapBench.countDividers) 1.dp else 0.dp) } }
+  val totalHeight = remember(rows, MapBench.countDividers) { rows.fold(0.dp) { total, row -> total + (if (MapBench.countDividers) taken(row).dp else displayRowHeight(row)) } }
   Box(modifier = modifier) {
     GanttLinkOverlay(
       connectors = connectorPlan.connectors,
