@@ -984,7 +984,11 @@ fun Application.routes(config: Config) {
                   projects = countRows(session.workspaceId, "projects"),
                   baselines = countRows(session.workspaceId, "baselines"),
                 ),
-              checkoutUrl = billingProvider.checkoutUrl(session.workspaceId, sub.tier),
+              // Making a link is a call to Stripe that opens a checkout session. The notebook
+              // reads its billing with every page and must not wait for that each time.
+              checkoutUrl =
+                if (call.request.queryParameters["checkout"] == "0") null
+                else billingProvider.checkoutUrl(session.workspaceId, sub.tier),
             ),
           )
         }

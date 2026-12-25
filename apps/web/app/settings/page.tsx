@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { client } from "@/lib/api";
 import { usePlanner } from "@/lib/planner";
 import { hm, longDate } from "@/lib/format";
 import { WEEK_DAYS, minutesToTime, replaceWeeklyWindow, timeToMinutes, weeklyWindows } from "@/lib/working-schedule";
@@ -321,6 +322,17 @@ function Install() {
 function Account() {
   const p = usePlanner();
   const b = p.billing;
+  const known = b !== null;
+  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!known) return;
+    let open = true;
+    // No link means no button, as when the deployment takes no payments.
+    client.checkout().then((link) => open && setCheckoutUrl(link.url), () => undefined);
+    return () => {
+      open = false;
+    };
+  }, [known]);
   const [deleting, setDeleting] = useState(false);
   const unlimited = b && b.limits.maxProjects === 2147483647;
   return (
@@ -338,8 +350,8 @@ function Account() {
         </p>
       )}
       <div className="actions">
-        {b?.checkoutUrl && (
-          <a className="btn btn-ink" href={b.checkoutUrl} target="_blank" rel="noreferrer">
+        {checkoutUrl && (
+          <a className="btn btn-ink" href={checkoutUrl} target="_blank" rel="noreferrer">
             Upgrade
           </a>
         )}
