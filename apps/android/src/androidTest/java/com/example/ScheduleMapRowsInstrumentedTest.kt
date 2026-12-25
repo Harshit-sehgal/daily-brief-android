@@ -340,18 +340,56 @@ class ScheduleMapRowsInstrumentedTest {
   fun aSwipeCarriesOnWhenAnotherFingerComesToRestOnTheMap() {
     seed()
     openMap()
-    val before = leftOfRow(1)
-    touchEmptyTimeline { at ->
-      down(0, at)
-      repeat(4) { moveBy(0, Offset(-20f, 0f)) }
-      down(1, at + Offset(0f, 60f))
-      repeat(4) { moveBy(0, Offset(-20f, 0f)) }
-      up(0)
-      up(1)
+    val pitch = rowPitch()
+    // On the same row, and on the next one: every row listens for swipes of its own.
+    for ((rowsBelow, step) in listOf(0 to -20f, 1 to 20f)) {
+      val before = leftOfRow(1)
+      touchEmptyTimeline { at ->
+        down(0, at)
+        repeat(4) { moveBy(0, Offset(step, 0f)) }
+        down(1, at + Offset(0f, 30f + rowsBelow * pitch))
+        repeat(6) { moveBy(0, Offset(step, 0f)) }
+        advanceEventTime(300)
+        up(0)
+        up(1)
+      }
+      val moved = abs(before - leftOfRow(1))
+      assertTrue("a finger $rowsBelow rows below stopped the swipe after $moved px", moved > 140f)
     }
-    val moved = before - leftOfRow(1)
-    assertTrue("the second finger stopped the swipe after $moved px", moved > 100f)
     assertRange(RANGE_DAYS)
+  }
+
+  @Test
+  fun aTouchOnAnotherRowStopsAFling() {
+    seed()
+    openMap()
+    // Ninety days leave a fling far more room than it needs.
+    val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
+    composeRule.runOnIdle { viewModel.setGanttRangeDays(90) }
+    assertRange(90)
+    composeRule.waitForIdle()
+    val pitch = rowPitch()
+
+    composeRule.mainClock.autoAdvance = false
+    touchEmptyTimeline(settle = false) { at ->
+      down(at)
+      repeat(4) { moveBy(Offset(-40f, 0f), delayMillis = 8) }
+      up()
+    }
+    composeRule.mainClock.advanceTimeBy(32)
+    val letGo = leftOfRow(1)
+    composeRule.mainClock.advanceTimeBy(32)
+    val flying = leftOfRow(1)
+    touchEmptyTimeline(settle = false) { at -> down(at + Offset(0f, pitch)) }
+    composeRule.mainClock.advanceTimeBy(48)
+    val caught = leftOfRow(1)
+    composeRule.mainClock.advanceTimeBy(1_000)
+    val later = leftOfRow(1)
+    touchEmptyTimeline(settle = false) { up() }
+    composeRule.mainClock.autoAdvance = true
+    composeRule.waitForIdle()
+    assertTrue("the timeline was not flung: $letGo then $flying", flying < letGo)
+    assertEquals("the fling carried on under the finger", caught, later, 1f)
   }
 
   @Test
@@ -403,14 +441,22 @@ class ScheduleMapRowsInstrumentedTest {
   }
 
   /** Fingers land in the first row, near the right edge, days after its only bar has ended. */
-  private fun touchEmptyTimeline(gesture: TouchInjectionScope.(Offset) -> Unit) {
+  private fun touchEmptyTimeline(
+    settle: Boolean = true,
+    gesture: TouchInjectionScope.(Offset) -> Unit,
+  ) {
     val rows = composeRule.onNodeWithTag("gantt_rows").fetchSemanticsNode().boundsInRoot
     val name = composeRule.onNode(label(1)).fetchSemanticsNode().boundsInRoot
     val at = Offset(rows.right - 160f, name.center.y)
     val origin = screenOrigin()
     composeRule.onNodeWithTag("screen_gantt").performTouchInput { gesture(at - origin) }
-    composeRule.waitForIdle()
+    if (settle) composeRule.waitForIdle()
   }
+
+  /** From one task's row to the next. */
+  private fun rowPitch(): Float =
+    composeRule.onNode(label(2)).fetchSemanticsNode().positionInRoot.y -
+      composeRule.onNode(label(1)).fetchSemanticsNode().positionInRoot.y
 
   private fun assertRange(days: Int) {
     val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
