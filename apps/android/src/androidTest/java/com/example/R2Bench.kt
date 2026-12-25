@@ -389,7 +389,7 @@ class R2Bench {
             "summary, beforeJson, afterJson, status, origin, schemaVersion, createdAt, updatedAt, " +
             "expiresAt) VALUES (?, ?, 'item_edit', 'item', ?, 'Changed a task', ?, ?, 'applied', " +
             "'user', 1, ?, ?, 1)",
-          arrayOf(
+          arrayOf<Any?>(
             "mutation_%06d-aaaa-bbbb".format(i), if (i % 2 == 0) board else null,
             "[\"${item(i % 50).id}\"]", state, state, 1_000L + i, 1_000L + i,
           ),
@@ -533,8 +533,12 @@ class R2Bench {
     s.execSQL("DELETE FROM plan_columns WHERE boardId LIKE 'r2_%'")
     s.execSQL("DELETE FROM plan_boards WHERE id LIKE 'r2_%'")
     dao.insertBoard(boardRow())
-    dao.insertItems((0 until count).map { if (notes == null) item(it) else item(it, notes) })
-    if (blocks) dao.insertBlocks((0 until count).map(::block))
+    db.withTransaction {
+      for (i in 0 until count) {
+        dao.insertItem(if (notes == null) item(i) else item(i, notes))
+        if (blocks) dao.insertBlock(block(i))
+      }
+    }
   }
 
   private val formatter = TimeFormatter(true, Locale.US)
