@@ -23,7 +23,7 @@ import {
 } from "react";
 import { ApiError, client, leaveForGoogle, savedSession, saveSession } from "./api";
 import { forgetDevice, loadOutbox, loadSnapshot, saveOutbox, saveSnapshot, type Snapshot } from "./offline";
-import { EVERY_PAGE, PAGES_AFTER_JOT, pageReader, pagesAfterEdit, settleTask, type PageName, type Pages } from "./pages";
+import { EVERY_PAGE, pageKeeper, settleTask, writeOn, type PageName, type Pages } from "./pages";
 import { addDays, startOfDay, weekStart } from "./format";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
@@ -199,37 +199,46 @@ function usePlannerState() {
   // so it can be ticked or highlighted before its own save has landed; an edit waits
   // here for that save, or it would reach the server first and find no such task.
   const saving = useRef(new Map<string, Promise<void>>());
-  // Edits on their way to the server, by task: how many, and whether they overlapped.
-  const editing = useRef(new Map<string, { count: number; crossed: boolean }>());
-  const [reader] = useState(() => pageReader(readPage));
-  // The pages as the server last gave them: what is kept for the next visit. An edit still
-  // on its way is not in here.
-  const held = useRef<Partial<Pages>>({});
-  const reread = useCallback(async (names: readonly PageName[]) => {
-    const pages = await reader.read(names);
-    if (!pages) return;
-    held.current = { ...held.current, ...pages };
-    if (pages.projects) {
-      const ps = pages.projects;
-      setProjects(ps);
-      setSelectedId((current) => current ?? ps.find((p) => p.isDefault)?.id ?? ps[0]?.id ?? null);
-    }
-    if (pages.tasks) setTasks(pages.tasks);
-    if (pages.today) setToday(pages.today);
-    if (pages.schedule) setSchedule(pages.schedule);
-    if (pages.portfolio) setPortfolio(pages.portfolio);
-    if (pages.planBlocks) setPlanBlocks(pages.planBlocks);
-    if (pages.events) setEvents(pages.events);
-    if (pages.connections !== undefined) setConnections(pages.connections);
-    if (pages.baselines !== undefined) setBaselines(pages.baselines);
-    if (pages.billing !== undefined) setBilling(pages.billing);
-    if (workspaceId) {
-      // The first read is always of every page, so by now each of these is here.
-      const { projects, tasks, today, schedule, portfolio, planBlocks, events, connections } = held.current as Pages;
-      saveSnapshot(workspaceId, { projects, tasks, today, schedule, portfolio, planBlocks, events, connections });
-    }
-  }, [reader, workspaceId]);
-  const refresh = useCallback(() => reread(EVERY_PAGE), [reread]);
+  const pages = useMemo(
+    () =>
+      pageKeeper({
+        fetchPage: readPage,
+        async patchTask(id, patch) {
+          const stored = await client.patchTask(id, patch);
+          touch();
+          return stored;
+        },
+        unsent: () => loadOutbox().length > 0,
+        settle(stored) {
+          setTasks((list) => (list ? settleTask(list, stored) : list));
+          setBoard((b) => (b ? { ...b, tasks: settleTask(b.tasks, stored) } : b));
+        },
+        show(read, held) {
+          if (read.projects) {
+            const ps = read.projects;
+            setProjects(ps);
+            setSelectedId((current) => current ?? ps.find((p) => p.isDefault)?.id ?? ps[0]?.id ?? null);
+          }
+          if (read.tasks) setTasks(read.tasks);
+          if (read.today) setToday(read.today);
+          if (read.schedule) setSchedule(read.schedule);
+          if (read.portfolio) setPortfolio(read.portfolio);
+          if (read.planBlocks) setPlanBlocks(read.planBlocks);
+          if (read.events) setEvents(read.events);
+          if (read.connections !== undefined) setConnections(read.connections);
+          if (read.baselines !== undefined) setBaselines(read.baselines);
+          if (read.billing !== undefined) setBilling(read.billing);
+          if (workspaceId) {
+            // The first read is always of every page, so by now each of these is here.
+            const { projects, tasks, today, schedule, portfolio, planBlocks, events, connections } = held as Pages;
+            saveSnapshot(workspaceId, { projects, tasks, today, schedule, portfolio, planBlocks, events, connections });
+          }
+        },
+      }),
+    [workspaceId, touch],
+  );
+  useEffect(() => () => pages.stop(), [pages]);
+  const refresh = useCallback(() => pages.read(EVERY_PAGE), [pages]);
 
   /** Jots written while offline, sent in the order they were written. */
   const flushOutbox = useCallback(async () => {
@@ -350,6 +359,7 @@ function usePlannerState() {
       running = true;
       setSyncing(true);
       try {
+        pages.doubt();
         await client.reconcile();
         await refresh();
       } catch {
@@ -366,7 +376,7 @@ function usePlannerState() {
       document.removeEventListener("visibilitychange", maybe);
       window.removeEventListener("focus", maybe);
     };
-  }, [status, calendarConnected, lastSyncAt, refresh]);
+  }, [status, calendarConnected, lastSyncAt, pages, refresh]);
 
   // The Drive copy follows the notebook: rewritten a few seconds after the last change,
   // so a burst of jotting is one upload.
@@ -484,54 +494,14 @@ function usePlannerState() {
   /** Changes one task on the page at once and on the server behind it; a refusal puts it back. */
   async function editTask(taskId: string, patch: TaskPatch) {
     const before = { tasks, board };
-    const apply = (t: Task): Task =>
-      t.id !== taskId
-        ? t
-        : {
-            ...t,
-            ...("title" in patch ? { title: patch.title! } : {}),
-            ...("effortMinutes" in patch ? { effortMinutes: patch.effortMinutes } : {}),
-            ...("dueAt" in patch ? { dueAt: patch.dueAt } : {}),
-            ...("priority" in patch ? { priority: patch.priority } : {}),
-            ...("completed" in patch ? { completedAt: patch.completed ? Date.now() : null } : {}),
-          };
-    const keep = (list: Task[]) => (patch.archived ? list.filter((t) => t.id !== taskId) : list.map(apply));
-    setTasks((list) => (list ? keep(list) : list));
-    setBoard((b) => (b ? { ...b, tasks: keep(b.tasks) } : b));
+    const at = Date.now();
+    setTasks((list) => (list ? writeOn(list, taskId, patch, at) : list));
+    setBoard((b) => (b ? { ...b, tasks: writeOn(b.tasks, taskId, patch, at) } : b));
     setError(null);
-    const pages = pagesAfterEdit(patch);
-    const flight = editing.current.get(taskId) ?? { count: 0, crossed: false };
-    flight.count += 1;
-    if (flight.count > 1) flight.crossed = true;
-    editing.current.set(taskId, flight);
-    const landed = () => {
-      flight.count -= 1;
-      if (flight.count === 0) editing.current.delete(taskId);
-    };
     try {
-      await saving.current.get(taskId);
-      const stored = await client.patchTask(taskId, patch);
-      landed();
-      touch();
-      if (flight.crossed) {
-        // Two edits to one task overlapped, so neither answer is sure to be the last word.
-        pages.push("tasks");
-      } else {
-        setTasks((list) => (list ? settleTask(list, stored) : list));
-        setBoard((b) => (b ? { ...b, tasks: settleTask(b.tasks, stored) } : b));
-        if (held.current.tasks) held.current.tasks = settleTask(held.current.tasks, stored);
-      }
-      // Read back what else the edit changed: finishing or erasing also takes the task's
-      // blocks off the plan ahead. Even with nothing to read, this overtakes a read started
-      // before the edit, which must not be the last word.
-      // The edit is saved either way: a failed read-back is not a failed edit.
-      await reread(pages).catch(() => {});
+      await pages.edit(taskId, patch, saving.current.get(taskId));
       return true;
     } catch (e) {
-      landed();
-      // The signal can drop after the server saved the edit and before it said so. The next
-      // read asks again rather than trusting the page.
-      reader.owe(["tasks", ...pages]);
       setTasks(before.tasks);
       setBoard(before.board);
       setError(e instanceof ApiError ? `That change was not saved: ${e.message}` : "You are offline, so that change was not saved.");
@@ -629,6 +599,7 @@ function usePlannerState() {
     async apply() {
       if (!run) return;
       const res = await act("apply", "Apply failed", async () => {
+        pages.doubt();
         const out = await client.apply(run.runId);
         await refresh();
         return out;
@@ -649,6 +620,7 @@ function usePlannerState() {
     async undo() {
       if (!applied) return;
       const ok = await act("undo", "Undo failed", async () => {
+        pages.doubt();
         await client.undo(applied.entryId);
         await refresh();
         return true;
@@ -706,12 +678,13 @@ function usePlannerState() {
       };
       const sent = send();
       const landed = sent.then(() => undefined);
+      const followed = pages.jot(sent);
       for (const w of written) saving.current.set(w.task.id, landed);
       void sent
         .then(async (all) => {
+          if (all) touch();
+          await followed;
           if (!all) return;
-          touch();
-          await reread(PAGES_AFTER_JOT).catch(() => {});
           if (selectedId && written.some((w) => w.projectId === selectedId)) setBoard(await client.board(selectedId));
         })
         .finally(() => {
@@ -740,6 +713,7 @@ function usePlannerState() {
     async restore() {
       if (!erased) return;
       const ok = await act("undo", "Writing it back failed", async () => {
+        pages.doubt();
         await client.patchTask(erased.id, { archived: false });
         await refresh();
         if (selectedId) setBoard(await client.board(selectedId));
@@ -785,6 +759,7 @@ function usePlannerState() {
       const projectId = selectedId;
       if (!task.title.trim() || !projectId) return false;
       const ok = await act("add-task", "Adding the task failed", async () => {
+        pages.doubt();
         await client.addProjectTask(projectId, {
           id: `t${crypto.randomUUID().slice(0, 8)}`,
           boardId: projectId,
@@ -802,7 +777,7 @@ function usePlannerState() {
         setBoard(nextBoard);
         setTasks(allTasks);
         setPortfolio(pf);
-        reader.owe(PAGES_AFTER_JOT);
+        pages.overtake();
         touch();
         return true;
       });
@@ -813,11 +788,12 @@ function usePlannerState() {
       const trimmed = name.trim();
       if (!trimmed) return false;
       const created = await act("create-project", "Creating the project failed", async () => {
+        pages.doubt();
         const project = await client.createProject(trimmed);
         const [ps, pf] = await Promise.all([client.listProjects(), client.portfolio()]);
         setProjects(ps);
         setPortfolio(pf);
-        reader.owe(["projects", "portfolio"]);
+        pages.overtake();
         touch();
         return project;
       });
@@ -845,6 +821,7 @@ function usePlannerState() {
     async connect(what: "calendar" | "drive" | "plan") {
       await act("connect", what === "drive" ? "Connecting Drive failed" : "Connecting the calendar failed", async () => {
         if (FIXTURE) {
+          pages.doubt();
           if (what === "calendar") await client.reconcile();
           else if (what === "plan") await client.pushPlan();
           else await client.driveBackup();
@@ -860,6 +837,7 @@ function usePlannerState() {
     /** Fetch the calendar now, for a reader who has just changed something in it. */
     async syncNow() {
       await act("connect", "Fetching the calendar failed", async () => {
+        pages.doubt();
         await client.reconcile();
         await refresh();
       });
@@ -886,8 +864,10 @@ function usePlannerState() {
 
     async takeBaseline() {
       await act("baseline", "Taking a baseline failed", async () => {
+        pages.doubt();
         await client.createBaseline();
         setBaselines(await client.listBaselines());
+        pages.overtake();
         setVariance(null);
       });
     },
@@ -903,10 +883,11 @@ function usePlannerState() {
     },
 
     async saveHours(next: WorkSchedule) {
+      pages.doubt();
       const saved = await act("save-hours", "Saving working hours failed", () => client.updatePlanningSettings(next));
       if (saved) {
         setSchedule(saved);
-        reader.owe(["schedule"]);
+        pages.overtake();
         touch();
       }
       return Boolean(saved);

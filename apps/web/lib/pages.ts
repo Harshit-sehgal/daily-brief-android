@@ -4,9 +4,10 @@
  *
  * Every edit used to read all ten pages again. On a large notebook that is megabytes for
  * one tick, though the server's own routes show that an edit to a task writes the task
- * and, when it leaves the plan, its blocks — nothing else. So an edit now reads back only
- * what it can have changed. The server stays the authority: the task itself is taken from
- * the server's answer to the edit, never from what the page guessed.
+ * and, when it leaves the plan, its blocks — nothing else. So an edit now reads back at
+ * once only what it can have changed, and the rest when the reader rests. The server stays
+ * the authority: the task itself is taken from the server's answer to the edit, never from
+ * what the page guessed.
  */
 
 import type { Snapshot } from "./offline";
@@ -60,38 +61,177 @@ export function settleTask(list: Task[], stored: Task): Task[] {
   );
 }
 
-/** After this long, an edit reads the whole notebook back, as every edit once did: a
- *  notebook left open and never looked away from still picks up another device's writing. */
-export const WHOLE_READ_EVERY_MS = 5 * 60_000;
+/** The task list with an edit written on it, before the server has heard of it. */
+export function writeOn(list: Task[], taskId: string, patch: TaskPatch, now: number): Task[] {
+  if (patch.archived) return list.filter((t) => t.id !== taskId);
+  return list.map((t) =>
+    t.id !== taskId
+      ? t
+      : {
+          ...t,
+          ...("title" in patch ? { title: patch.title! } : {}),
+          ...("effortMinutes" in patch ? { effortMinutes: patch.effortMinutes } : {}),
+          ...("dueAt" in patch ? { dueAt: patch.dueAt } : {}),
+          ...("priority" in patch ? { priority: patch.priority } : {}),
+          ...("completed" in patch ? { completedAt: patch.completed ? now : null } : {}),
+        },
+  );
+}
+
+/** How long the reader rests before the rest of the notebook is read back after an edit. */
+export const CATCH_UP_AFTER_MS = 5_000;
+
+/** The rest of the notebook is read back at most this often, and an edit never waits longer for it. */
+export const CATCH_UP_EVERY_MS = 60_000;
+
+interface Desk {
+  fetchPage<K extends PageName>(name: K): Promise<Pages[K]>;
+  patchTask(taskId: string, patch: TaskPatch): Promise<Task>;
+  /** Puts pages on the screen. `held` is every page as the server last gave it. */
+  show(pages: Partial<Pages>, held: Partial<Pages>): void;
+  /** Puts one task on the screen as the server now holds it. */
+  settle(stored: Task): void;
+  /** True while jots wait on this device: a list read now would leave them off the page. */
+  unsent(): boolean;
+}
 
 /**
- * Reads pages so that overlapping reads cannot undo each other. Only the newest read
- * answers: an older one may carry the notebook as it was before an edit. A page asked for
- * by a read that was overtaken, or that failed, stays owed, and the next read asks for it
- * too — so an edit made while the notebook is still opening finishes opening it.
+ * Keeps the notebook's pages in step with the server.
+ *
+ * Reads can overlap and answer out of order, so only the newest answers: an older one may
+ * carry the notebook as it was before an edit. A page asked for by a read that was
+ * overtaken, or that failed, stays owed, and the next read asks for it too.
+ *
+ * An edit reads back at once only what it can have changed. The other pages follow when
+ * the reader rests, so another device's writing still arrives with an edit, as it did when
+ * every edit read everything, but once for a burst of edits rather than once for each.
  */
-export function pageReader(fetchPage: <K extends PageName>(name: K) => Promise<Pages[K]>, clock: () => number = Date.now) {
+export function pageKeeper(desk: Desk) {
   // Each debt is numbered, so an answer settles only the debt it was asked for: a page put
   // in doubt while it was being read is still owed afterwards.
   const owed = new Map<PageName, number>();
   let debts = 0;
-  let newest = 0;
-  let wholeAt = -Infinity;
+  // Reads and writes in the order they began. A read answers only while it is the latest.
+  let turn = 0;
+  let written = 0;
+  const seen = new Map<PageName, { turn: number; at: number }>();
+  let held: Partial<Pages> = {};
+  // Edits on their way to the server, by task: how many, and whether they overlapped.
+  const editing = new Map<string, { count: number; crossed: boolean }>();
+  let jotting = 0;
+  let waitingSince: number | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
   const owe = (names: readonly PageName[]) => names.forEach((n) => owed.set(n, ++debts));
+  const wrote = () => {
+    written = ++turn;
+  };
+  owe(EVERY_PAGE); // nothing has been read yet
+
+  /** False when something newer has taken over. */
+  async function read(names: readonly PageName[]): Promise<boolean> {
+    const mine = ++turn;
+    const at = Date.now();
+    owe(names);
+    const asked = [...owed];
+    const answers = await Promise.all(asked.map(async ([n]) => [n, await desk.fetchPage(n)] as const));
+    if (mine !== turn) return false;
+    for (const [n, debt] of asked) {
+      if (owed.get(n) === debt) owed.delete(n);
+      seen.set(n, { turn: mine, at });
+    }
+    const pages = Object.fromEntries(answers) as Partial<Pages>;
+    held = { ...held, ...pages };
+    desk.show(pages, held);
+    return true;
+  }
+
+  function catchUpSoon() {
+    const now = Date.now();
+    waitingSince ??= now;
+    const oldest = Math.min(...EVERY_PAGE.map((n) => seen.get(n)?.at ?? 0));
+    const rested = Math.min(now + CATCH_UP_AFTER_MS, waitingSince + CATCH_UP_EVERY_MS);
+    clearTimeout(timer);
+    timer = setTimeout(catchUp, Math.max(rested, oldest + CATCH_UP_EVERY_MS) - now);
+  }
+
+  function catchUp() {
+    if (editing.size > 0 || jotting > 0) return; // what is on its way asks again when it lands
+    waitingSince = null;
+    if (desk.unsent()) return; // and so do unsent jots, when the signal is back
+    const behind = EVERY_PAGE.filter((n) => owed.has(n) || (seen.get(n)?.turn ?? 0) < written);
+    if (behind.length > 0) read(behind).catch(() => {}); // still owed: the next read asks again
+  }
+
   return {
-    /** Pages the next read must ask for too: written or in doubt since they were last read. */
-    owe,
-    /** The pages read, or null when a newer read has taken over. */
-    async read(names: readonly PageName[]): Promise<Partial<Pages> | null> {
-      const mine = ++newest;
-      const at = clock();
-      owe(at - wholeAt > WHOLE_READ_EVERY_MS ? EVERY_PAGE : names);
-      const asked = [...owed];
-      const answers = await Promise.all(asked.map(async ([n]) => [n, await fetchPage(n)] as const));
-      if (mine !== newest) return null;
-      for (const [n, debt] of asked) if (owed.get(n) === debt) owed.delete(n);
-      if (asked.length === EVERY_PAGE.length) wholeAt = at;
-      return Object.fromEntries(answers) as Partial<Pages>;
+    read,
+
+    /** Call before writing anything but a task's edit or a jot. Even if its answer is lost,
+     *  the next read asks for every page. */
+    doubt() {
+      owe(EVERY_PAGE);
+    },
+
+    /** Call when the screen has just been given pages read outside the keeper: a read begun
+     *  before them must not replace them, and is begun again when the reader rests. */
+    overtake() {
+      wrote();
+      owe(EVERY_PAGE);
+      catchUpSoon();
+    },
+
+    /** Sends one task's edit, once `first` has landed. Rejects when the edit was not saved. */
+    async edit(taskId: string, patch: TaskPatch, first?: Promise<void>): Promise<void> {
+      const pages = pagesAfterEdit(patch);
+      const flight = editing.get(taskId) ?? { count: 0, crossed: false };
+      flight.count += 1;
+      if (flight.count > 1) flight.crossed = true;
+      editing.set(taskId, flight);
+      wrote(); // a read already on its way would put the task back as it was
+      let stored: Task;
+      try {
+        await first;
+        stored = await desk.patchTask(taskId, patch);
+      } catch (e) {
+        // The signal can drop after the server saved the edit and before it said so.
+        owe(["tasks", ...pages]);
+        throw e;
+      } finally {
+        flight.count -= 1;
+        if (flight.count === 0) editing.delete(taskId);
+        wrote();
+        catchUpSoon();
+      }
+      if (flight.crossed) {
+        // Two edits to one task overlapped, so neither answer is sure to be the last word.
+        pages.push("tasks");
+      } else {
+        if (held.tasks) held.tasks = settleTask(held.tasks, stored);
+        desk.settle(stored);
+      }
+      // The edit is saved either way: a failed read-back is not a failed edit.
+      await read(pages).catch(() => {});
+    },
+
+    /** Follows jots on their way to the server; `sent` says whether all of them arrived. */
+    async jot(sent: Promise<boolean>): Promise<void> {
+      jotting += 1;
+      if (seen.size > 0) wrote(); // as above, but never at the cost of opening the notebook
+      let all = false;
+      try {
+        all = await sent;
+      } finally {
+        jotting -= 1;
+        if (all) wrote();
+        catchUpSoon();
+      }
+      if (all) await read(PAGES_AFTER_JOT).catch(() => {});
+    },
+
+    /** Leaves the notebook: nothing on its way may write to the page any more. */
+    stop() {
+      clearTimeout(timer);
+      turn += 1;
     },
   };
 }

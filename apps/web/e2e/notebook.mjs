@@ -219,6 +219,27 @@ try {
   assert.equal(await strokes(), 0, "the eraser rubs out the strokes it crosses");
   await phone.context().close();
 
+  // ── a second device ─────────────────────────────────────────────────────
+  // What it writes arrives with this one's next edit, once the reader rests.
+  await fetch(`${api}/v1/fixture/reset`, { method: "POST" });
+  const desk = await open({ viewport: { width: 1280, height: 800 } });
+  await desk.clock.install();
+  await desk.clock.fastForward(60_000); // the pages were last read a minute ago
+  await fetch(`${api}/v1/tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: "elsewhere1", boardId: "b1", columnId: null, title: "Written on the other device", rank: 0 }),
+  });
+  const landed = desk.waitForResponse((r) => r.request().method() === "PATCH");
+  await desk.getByRole("checkbox", { name: "Renew the domain, done" }).click();
+  await landed;
+  const far = desk.locator("#inbox li", { hasText: "Written on the other device" });
+  assert.equal(await far.count(), 0, "the edit itself reads only its own pages");
+  await desk.clock.runFor(5_000);
+  await far.waitFor();
+  await desk.locator("#inbox li.is-done", { hasText: "Renew the domain" }).waitFor();
+  await desk.context().close();
+
   // ── a shortcut or a share from another app lands on the jot card ───────
   const shared = await open({ viewport: { width: 1280, height: 800 } }, "/?jot=1&text=Read%20the%20brief");
   assert.equal(await shared.getByRole("dialog", { name: "Jot down" }).getByRole("textbox").inputValue(), "Read the brief");
@@ -237,7 +258,7 @@ try {
   await cover.context().close();
 
   assert.deepEqual(problems, [], "the browser console stayed clean");
-  console.log(`notebook (${engineName}): OK — jot, tick, highlight, rub out, pencil, card, phone, share, cover`);
+  console.log(`notebook (${engineName}): OK — jot, tick, highlight, rub out, pencil, card, phone, second device, share, cover`);
 } finally {
   await browser.close();
 }
