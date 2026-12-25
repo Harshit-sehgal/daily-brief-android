@@ -16,6 +16,15 @@ let deferred: InstallEvent | null = null;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
+// Whether the reader has begun on this page: the worker does not turn it to a newer deploy
+// under their hands (public/sw.js). Heard from the first moment, before anything is drawn.
+let used = false;
+if (typeof window !== "undefined") {
+  for (const sign of ["pointerdown", "keydown", "wheel", "scroll", "input"]) {
+    window.addEventListener(sign, () => (used = true), { capture: true, passive: true });
+  }
+}
+
 function subscribe(onChange: () => void) {
   listeners.add(onChange);
   return () => listeners.delete(onChange);
@@ -34,13 +43,19 @@ export function Pwa() {
     };
     window.addEventListener("beforeinstallprompt", onPrompt);
     window.addEventListener("appinstalled", onInstalled);
+    const onMessage = (e: MessageEvent) => {
+      if (e.data === "in-use?") e.ports[0]?.postMessage(used);
+    };
     // In development a worker would serve stale pages over every edit.
     if (process.env.NODE_ENV === "production" && "serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js", { scope: "/", updateViaCache: "none" }).catch(() => {});
+      navigator.serviceWorker.addEventListener("message", onMessage);
+      navigator.serviceWorker.startMessages();
     }
     return () => {
       window.removeEventListener("beforeinstallprompt", onPrompt);
       window.removeEventListener("appinstalled", onInstalled);
+      navigator.serviceWorker?.removeEventListener("message", onMessage);
     };
   }, []);
   return null;
