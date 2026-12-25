@@ -161,6 +161,43 @@ try {
   await page.getByRole("button", { name: "The week after" }).click();
   await page.getByRole("heading", { name: "Next week" }).waitFor();
   assert.equal(await page.getByText("Quarterly planning").count(), 0, "this week's events are not on next week");
+
+  // Carrying a task: its slip follows the hand and names the day under it, that day alone is
+  // marked, Escape lets go, and a drop is answered in the day.
+  const lift = async () => {
+    await row("Reply to Kiran").scrollIntoViewIfNeeded();
+    const from = await row("Reply to Kiran").boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(from.x + from.width / 2 + 12, from.y + from.height / 2);
+  };
+  const slip = page.locator(".carry-ghost");
+  const target = page.locator("[data-drop-day].is-drop-target");
+  await lift();
+  await slip.getByText("Reply to Kiran").waitFor();
+  assert.equal(await inbox.locator("li.is-carried").count(), 1, "the row in the hand is marked");
+  assert.equal(await page.locator("[data-drop-day].is-droppable").count(), 7, "every day of next week can take it");
+  await page.keyboard.press("Escape");
+  await slip.waitFor({ state: "detached" });
+  await page.mouse.up();
+  assert.equal(await page.locator(".is-carried, .is-droppable").count(), 0, "letting go leaves no mark");
+  await lift();
+  const day = page.locator("[data-drop-day]").first();
+  // Held near an edge the page scrolls itself, so the day is followed to where it comes to rest.
+  for (let i = 0; i < 100 && (await target.count()) === 0; i++) {
+    const box = await day.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, Math.min(Math.max(box.y + 30, 60), 860) + (i % 2));
+    await page.waitForTimeout(50);
+  }
+  assert.equal(await target.count(), 1, "one day is under the hand");
+  assert.equal(await target.getAttribute("data-drop-day"), await day.getAttribute("data-drop-day"));
+  await slip.getByText(/^Pencil it in on/).waitFor();
+  const [hand, held] = [await day.boundingBox(), await slip.boundingBox()];
+  assert.ok(Math.abs(held.x - (hand.x + hand.width / 2)) < 60, "the slip is beside the hand");
+  await page.mouse.up();
+  await day.locator(".drop-answer").getByText(/Pencilled in|did not fit/).waitFor();
+  await slip.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: /^(Discard|Dismiss)$/ }).first().click();
   await page.getByRole("button", { name: "This week" }).click();
   await page.getByRole("heading", { name: "This week" }).waitFor();
 
