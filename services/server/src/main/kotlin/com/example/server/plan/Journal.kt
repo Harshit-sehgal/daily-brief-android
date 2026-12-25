@@ -4,6 +4,7 @@ import com.example.contract.PlanProposalWire
 import com.example.contract.ScheduledBlockWire
 import com.example.server.db.Db
 import com.example.server.db.Db.execute
+import com.example.server.db.Db.executeBatch
 import com.example.server.db.Db.newId
 import com.example.server.db.Db.query
 import com.example.server.db.Db.queryOne
@@ -272,14 +273,13 @@ object Journal {
   )
 
   private fun insertBlocks(conn: Connection, workspaceId: String, blocks: List<BlockRow>) {
-    blocks.forEach { b ->
-      val projectId = b.projectId ?: error("journal block has no project")
-      conn.execute(
-        "INSERT INTO scheduled_blocks (id, project_id, task_id, workspace_id, start_at, end_at, position, locked, linked_event_id, created_at, updated_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    conn.executeBatch(
+      "INSERT INTO scheduled_blocks (id, project_id, task_id, workspace_id, start_at, end_at, position, locked, linked_event_id, created_at, updated_at) " +
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      blocks.map { b ->
         listOf(
           b.id,
-          projectId,
+          b.projectId ?: error("journal block has no project"),
           b.taskId,
           workspaceId,
           b.startAt,
@@ -289,9 +289,9 @@ object Journal {
           b.linkedEventId,
           System.currentTimeMillis(),
           System.currentTimeMillis(),
-        ),
-      )
-    }
+        )
+      },
+    )
   }
 
   private fun deleteBlocks(conn: Connection, workspaceId: String, projectId: String, ids: List<String>) {

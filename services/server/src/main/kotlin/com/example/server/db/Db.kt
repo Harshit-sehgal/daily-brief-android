@@ -3,6 +3,7 @@ package com.example.server.db
 import com.example.server.Config
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import java.sql.BatchUpdateException
 import java.sql.Connection
 import java.sql.ResultSet
 import java.util.UUID
@@ -62,6 +63,28 @@ object Db {
       params.forEachIndexed { i, p -> st.bind(i + 1, p) }
       st.executeUpdate()
     }
+
+  /**
+   * One statement for many rows, sent together. A round trip per row is invisible against a
+   * local database and is most of the request against a managed one. Like [execute] it neither
+   * opens nor commits anything, so callers that need all-or-nothing run it in [inTransaction].
+   * A refused row throws what [execute] would have thrown: the driver's batch wrapper quotes
+   * the whole statement with its values, and that text would reach the response.
+   */
+  fun Connection.executeBatch(sql: String, rows: List<List<Any?>>) {
+    if (rows.isEmpty()) return
+    prepareStatement(sql).use { st ->
+      rows.forEach { params ->
+        params.forEachIndexed { i, p -> st.bind(i + 1, p) }
+        st.addBatch()
+      }
+      try {
+        st.executeBatch()
+      } catch (e: BatchUpdateException) {
+        throw e.nextException ?: e
+      }
+    }
+  }
 
   /**
    * Strings bind as *untyped* parameters: Postgres then resolves the column type by context,
