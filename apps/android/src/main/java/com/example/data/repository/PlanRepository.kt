@@ -1557,6 +1557,57 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
       }
     }
 
+  /** Measurement only: main before this change, verbatim. */
+  suspend fun oldApplyPlanProposals(
+    proposals: List<PlanProposal>,
+    expectedBoardId: String,
+  ): JournaledPlanResult<List<PlanBlock>> =
+    withContext(Dispatchers.IO) {
+      database.withTransaction {
+          require(proposals.isNotEmpty()) { "There is nothing to apply" }
+          val board = requireNotNull(planDao.getBoard(expectedBoardId)) { "That Plan is unavailable" }
+          require(board.archivedAt == null) { "That Plan is unavailable" }
+          val now = System.currentTimeMillis()
+          val created = mutableListOf<PlanBlock>()
+
+          proposals.sortedBy(PlanProposal::startAt).forEach { proposal ->
+            val item =
+              requireNotNull(planDao.getItem(proposal.itemId)) { "A proposed task is unavailable" }
+            require(item.boardId == expectedBoardId) { "A proposal crossed Plans" }
+            require(item.archivedAt == null && !item.locked) {
+              "\"${'$'}{item.title}\" is locked or gone, so its proposal was not applied"
+            }
+            val saved =
+              validateAndWriteBlock(
+                PlanBlockInput(
+                  planItemId = proposal.itemId,
+                  startAt = proposal.startAt,
+                  endAt = proposal.endAt,
+                ),
+                now = now,
+              )
+            created += saved.block
+          }
+
+          val mutationId =
+            insertMutation(
+              boardId = expectedBoardId,
+              mutationType = PlanMutationType.BLOCK_CREATE,
+              targetType =
+                if (created.size == 1) PlanMutationTarget.BLOCK else PlanMutationTarget.BLOCK_GROUP,
+              summary =
+                "Applied a plan for ${'$'}{created.map { it.planItemId }.distinct().size} " +
+                  if (created.map { it.planItemId }.distinct().size == 1) "task" else "tasks",
+              before = null,
+              after =
+                if (created.size == 1) created.single().toMutationState()
+                else PlanBlockGroupState(created.map { it.toMutationState() }),
+              now = now,
+            )
+          JournaledPlanResult(created.toList(), mutationId)
+      }
+    }
+
   suspend fun deleteBlock(id: String): PlanBlock? = deleteBlockWithUndo(id).value
 
   suspend fun deleteBlockWithUndo(id: String): JournaledPlanResult<PlanBlock?> =
