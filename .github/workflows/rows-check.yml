@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         api-level: [24, 36]
-        variant: [pr, fixed]
+        variant: [main, pr, fixed]
     steps:
       - uses: actions/checkout@v6
       - run: cp scripts/variants/${{ matrix.variant }}.kt.txt apps/android/src/main/java/com/example/ui/screens/GanttScreen.kt
@@ -46,7 +46,7 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/rows-check.sh
+          script: VARIANT=${{ matrix.variant }} bash scripts/rows-check.sh
       - uses: actions/upload-artifact@v6
         if: always()
         with:
