@@ -197,10 +197,14 @@ for anything new. Date arithmetic especially: it is where midnight, DST and
 - **Deletes fail closed.** A read-only source (Notion, a repeating series,
   write-back switched off) refuses the delete and the row stays. Callers must
   handle "not deleted" — the agenda row un-swipes itself when that happens.
-- **One schedule lane.** `BriefingRepository.SCHEDULE_MUTEX` serializes every
-  sync and event mutation process-wide, so a fetch in flight can never commit
-  stale times over an edit the user just made. Provider I/O sits inside that lock
-  on purpose; keep network calls bounded by timeouts.
+- **One schedule lane.** `BriefingRepository.SCHEDULE_LANE` serializes every
+  sync commit and event mutation process-wide, so a fetch in flight can never commit
+  stale times over an edit the user just made. The fetch itself runs outside the lane,
+  so no edit waits for the network; that is safe only because every edit calls
+  `touch(id)` for the row it writes or deletes, and the commit leaves touched rows
+  alone. A new event write goes through `SCHEDULE_LANE.edit` and touches its row. Only
+  a write-back to the device calendar sits inside the lane; keep network calls bounded
+  by timeouts.
 - **Alarm work is off the main thread.** Every `AlarmScheduler` entry point
   suspends — laying down a horizon is a ledger read, several binder calls per event and
   a ledger write.

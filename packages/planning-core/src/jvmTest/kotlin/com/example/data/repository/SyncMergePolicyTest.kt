@@ -153,4 +153,96 @@ class SyncMergePolicyTest {
     assertEquals(1, scoped.size)
     assertEquals("device_1", scoped.single().id)
   }
+
+  private fun reconcile(
+    incoming: List<BriefingEvent>,
+    existing: List<BriefingEvent>,
+    edited: Set<String>,
+    sameEntry: (String, String) -> Boolean = { first, second -> first == second },
+  ) = SyncMergePolicy.reconcile(incoming, existing, edited, sameEntry, ::providerIdOf)
+
+  @Test
+  fun `a row edited during the read keeps the time the user gave it`() {
+    val edited = event(id = "device_7", title = "Mine", startTime = 9_000L, userEdited = true)
+    val untouched = event(id = "device_8", startTime = 1_000L)
+
+    val result =
+      reconcile(
+        incoming =
+          listOf(event(id = "device_7", startTime = 1_000L), event(id = "device_8", startTime = 3_000L)),
+        existing = listOf(edited, untouched),
+        edited = setOf("device_7"),
+      )
+
+    assertEquals(listOf(edited), result.kept)
+    assertEquals(listOf("device_8" to 3_000L), result.refreshed.map { it.id to it.startTime })
+    assertEquals(emptyList<BriefingEvent>(), result.absent)
+  }
+
+  @Test
+  fun `a row deleted during the read does not come back`() {
+    val result =
+      reconcile(
+        incoming = listOf(event(id = "device_7"), event(id = "device_8")),
+        existing = listOf(event(id = "device_8")),
+        edited = setOf("device_7"),
+      )
+
+    assertEquals(listOf("device_8"), result.refreshed.map { it.id })
+    assertEquals(emptyList<BriefingEvent>(), result.kept)
+  }
+
+  @Test
+  fun `a row saved during the read is not absent only because the read missed it`() {
+    val saved = event(id = "device_7", userEdited = true)
+    val gone = event(id = "device_8")
+
+    val result =
+      reconcile(incoming = emptyList(), existing = listOf(saved, gone), edited = setOf("device_7"))
+
+    assertEquals(listOf(saved), result.kept)
+    assertEquals(listOf(gone), result.absent)
+  }
+
+  @Test
+  fun `an edit also holds back the same entry arriving under its other id`() {
+    val saved = event(id = "device_7_1", startTime = 9_000L, userEdited = true)
+
+    val result =
+      reconcile(
+        incoming = listOf(event(id = "device_7", startTime = 1_000L)),
+        existing = listOf(saved),
+        edited = setOf(saved.id),
+        sameEntry = { first, second -> first.startsWith("device_7") && second.startsWith("device_7") },
+      )
+
+    assertEquals(emptyList<BriefingEvent>(), result.refreshed)
+    assertEquals(listOf(saved), result.kept)
+  }
+
+  @Test
+  fun `another occurrence does not inherit the wording of one edited during the read`() {
+    val saved = event(id = "device_7_1", title = "Mine", userEdited = true)
+
+    val result =
+      reconcile(
+        incoming = listOf(event(id = "device_7_1"), event(id = "device_7_2")),
+        existing = listOf(saved),
+        edited = setOf(saved.id),
+      )
+
+    assertEquals(listOf("device_7_2" to "Source title"), result.refreshed.map { it.id to it.title })
+  }
+
+  @Test
+  fun `with no edits a reconciliation is the plain merge`() {
+    val stored = listOf(event(id = "device_7", title = "Mine", userEdited = true), event("device_9"))
+    val incoming = listOf(event(id = "device_7", startTime = 5_000L), event(id = "device_8"))
+
+    val result = reconcile(incoming, stored, edited = emptySet())
+
+    assertEquals(SyncMergePolicy.merge(incoming, stored, ::providerIdOf), result.refreshed)
+    assertEquals(emptyList<BriefingEvent>(), result.kept)
+    assertEquals(listOf("device_9"), result.absent.map { it.id })
+  }
 }

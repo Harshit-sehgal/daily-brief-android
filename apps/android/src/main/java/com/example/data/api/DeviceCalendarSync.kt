@@ -208,6 +208,18 @@ object DeviceCalendarSync {
     if (recurring) "device_${eventId}_$rawBegin" else "device_$eventId"
 
   /**
+   * Whether two local ids can name one calendar entry. An event's id changes form when it starts
+   * or stops repeating, but two instance ids are two different days of the same series.
+   */
+  internal fun sameEntry(first: String, second: String): Boolean {
+    if (first == second) return true
+    val provider = providerEventId(first) ?: return false
+    if (provider != providerEventId(second)) return false
+    val stable = localId(provider, rawBegin = 0L, recurring = false)
+    return first == stable || second == stable
+  }
+
+  /**
    * Pushes a hand edit back to the calendar the event came from.
    *
    * Repeating and all-day events are deliberately left alone: changing them

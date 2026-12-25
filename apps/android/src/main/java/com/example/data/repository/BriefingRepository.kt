@@ -7,10 +7,12 @@ import androidx.room.withTransaction
 import com.example.core.ScheduleAnalysis
 import com.example.core.isoDate
 import com.example.data.api.BriefOutcome
+import com.example.data.api.CalendarFetch
 import com.example.data.api.DeviceCalendarSync
 import com.example.data.api.WriteBack
 import com.example.data.api.GeminiClient
 import com.example.data.api.NotionClient
+import com.example.data.api.NotionFetch
 import com.example.data.database.AppDatabase
 import com.example.data.database.LegacyPlanCatalogBuilder
 import com.example.data.model.BriefingEvent
@@ -48,6 +50,11 @@ data class SyncOutcome(
   val removedEvents: List<BriefingEvent> = emptyList(),
   /** False when any enabled provider failed or returned an incomplete snapshot. */
   val completed: Boolean = true,
+  /**
+   * True when a source was reconnected, switched on or off, or pointed elsewhere during the read.
+   * What was read for it was dropped, and whoever changed the setting starts the sync that counts.
+   */
+  val superseded: Boolean = false,
 ) {
   val hasProblems: Boolean
     get() = !completed || calendarPermissionMissing || warnings.isNotEmpty()
@@ -81,12 +88,38 @@ private data class ReconcileResult(
   val removedEvents: List<BriefingEvent> = emptyList(),
 )
 
+/** The connections one sync reads from. Never logged: it holds the Notion token. */
+private class SourceSettings(
+  val calendarEnabled: Boolean,
+  val notionEnabled: Boolean,
+  val notionToken: String,
+  val notionDatabaseId: String,
+) {
+  val notionConfigured: Boolean
+    get() = notionToken.isNotBlank() && notionDatabaseId.isNotBlank()
+
+  fun sameNotion(other: SourceSettings): Boolean =
+    notionEnabled == other.notionEnabled &&
+      notionToken == other.notionToken &&
+      notionDatabaseId == other.notionDatabaseId
+}
+
+private class SourceRead(
+  val settings: SourceSettings,
+  val calendar: CalendarFetch?,
+  val notion: NotionFetch?,
+)
+
 private data class PlanCatalogRows(
   val boards: Map<String, PlanBoard>,
   val columns: Map<String, PlanColumn>,
 )
 
-class BriefingRepository(private val context: Context) {
+class BriefingRepository(
+  private val context: Context,
+  private val readNotion: (token: String, databaseId: String) -> NotionFetch =
+    NotionClient::fetchNotionEvents,
+) {
   private val database = AppDatabase.getDatabase(context)
   private val eventDao = database.eventDao()
   private val briefingDao = database.briefingDao()
@@ -101,18 +134,24 @@ class BriefingRepository(private val context: Context) {
 
   fun eventsForBoard(board: String): Flow<List<BriefingEvent>> = eventDao.getEventsForBoard(board)
 
-  // REDESIGN (docs/saas/09-server-invariants.md §1): this process-wide mutex becomes a
-  // per-tenant Postgres advisory lock with the provider fetch moved outside it. The property
-  // to preserve is that a source's rows and a concurrent user edit never interleave.
+  // REDESIGN (docs/saas/09-server-invariants.md §1): this process-wide lane becomes a
+  // per-tenant Postgres advisory lock. The property to preserve is that a source's rows and a
+  // concurrent user edit never interleave.
   suspend fun upsertEvent(event: BriefingEvent, markUserEdited: Boolean = true) =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
+        touch(event.id)
         eventDao.insertEvents(listOf(event.copy(userEdited = event.userEdited || markUserEdited)))
       }
     }
 
   suspend fun deleteEvent(id: String) =
-    withContext(Dispatchers.IO) { SCHEDULE_MUTEX.withLock { eventDao.deleteEventById(id) } }
+    withContext(Dispatchers.IO) {
+      SCHEDULE_LANE.edit {
+        touch(id)
+        eventDao.deleteEventById(id)
+      }
+    }
 
   /** Exact compare-and-restore used by event Undo; sync or a newer edit always wins. */
   suspend fun restoreEventSnapshotIfUnchanged(
@@ -120,11 +159,12 @@ class BriefingRepository(private val context: Context) {
     expectedCurrent: BriefingEvent?,
   ): Boolean =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
         val current = eventDao.getEventById(before.id)
         val unchanged =
           if (expectedCurrent == null) current == null else current == expectedCurrent
-        if (!unchanged) return@withLock false
+        if (!unchanged) return@edit false
+        touch(before.id)
         eventDao.insertEvents(listOf(before))
         true
       }
@@ -145,27 +185,29 @@ class BriefingRepository(private val context: Context) {
     newEndMs: Long,
   ): BriefingEvent? =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
         if (before.source != EventSource.MANUAL && before.source != EventSource.SAMPLE) {
-          return@withLock null
+          return@edit null
         }
-        if (newEndMs <= newStartMs) return@withLock null
+        if (newEndMs <= newStartMs) return@edit null
         val current = eventDao.getEventById(before.id)
-        if (current != before) return@withLock null
+        if (current != before) return@edit null
         val moved = current.copy(startTime = newStartMs, endTime = newEndMs, userEdited = true)
+        touch(moved.id)
         eventDao.insertEvents(listOf(moved))
         moved
       }
     }
 
   /**
-   * Saves locally and completes any provider write-back in the same schedule
-   * lane as sync. A fetched old timestamp can therefore never commit after this
-   * edit and silently undo it.
+   * Saves locally and completes any provider write-back as one edit in the
+   * schedule lane. A sync already reading the source learns that this row was
+   * touched, so an old timestamp it fetched can never silently undo the edit.
    */
   suspend fun saveEventAndWriteBack(event: BriefingEvent): WriteBack =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
+        touch(event.id)
         eventDao.insertEvents(listOf(event.copy(userEdited = true)))
         when {
           event.source == EventSource.NOTION ->
@@ -183,7 +225,7 @@ class BriefingRepository(private val context: Context) {
   /** Deletes only when the real source accepts it; read-only providers fail closed. */
   suspend fun deleteEventAndProvider(event: BriefingEvent): EventDeleteOutcome =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
         val writeBack =
           when {
             event.source == EventSource.NOTION ->
@@ -195,6 +237,8 @@ class BriefingRepository(private val context: Context) {
               )
             else -> DeviceCalendarSync.deleteFromProvider(context, event.id)
           }
+        // A refusal changed nothing, so a sync under way may still refresh the row.
+        if (writeBack !is WriteBack.Skipped) touch(event.id)
         val mayDelete =
           writeBack == WriteBack.Success ||
             (writeBack == WriteBack.NotApplicable && event.source !in EventSource.SYNCED)
@@ -220,159 +264,230 @@ class BriefingRepository(private val context: Context) {
    * answered. A failed Notion call or a revoked calendar permission therefore
    * leaves the last known schedule in place instead of blanking the app, and
    * user-owned fields (board, column, hand edits) survive the round trip.
+   *
+   * Nothing waits for the network here: the sources are read first and the lane
+   * is held only to commit. [commitLane] is held around that commit as well, for
+   * a caller whose edits read a row and save it back as two steps.
    */
-  suspend fun syncSchedules(startMs: Long, endMs: Long): SyncOutcome =
-    syncSchedulesInternal(startMs, endMs, includeNotion = true)
+  suspend fun syncSchedules(
+    startMs: Long,
+    endMs: Long,
+    commitLane: Mutex? = null,
+  ): SyncOutcome = syncSchedulesInternal(startMs, endMs, includeNotion = true, commitLane)
 
   /** Fast local-only refresh used by the morning receiver before summarising Room. */
   suspend fun refreshDeviceCalendar(startMs: Long, endMs: Long): SyncOutcome =
-    syncSchedulesInternal(startMs, endMs, includeNotion = false)
+    syncSchedulesInternal(startMs, endMs, includeNotion = false, commitLane = null)
 
   private suspend fun syncSchedulesInternal(
     startMs: Long,
     endMs: Long,
     includeNotion: Boolean,
+    commitLane: Mutex?,
   ): SyncOutcome =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
-      val warnings = mutableListOf<String>()
-      val calendarEnabled = readBoolean(SettingKeys.DEVICE_CALENDAR_ENABLED, true)
-      // Provider I/O deliberately happens before opening the Room transaction.
-      val calendarFetch =
-        if (calendarEnabled) DeviceCalendarSync.fetchDeviceCalendars(context, startMs, endMs)
-        else null
-      val permissionMissing = calendarEnabled && calendarFetch?.permissionGranted == false
-      calendarFetch?.error?.let(warnings::add)
-
-      val savedNotionEnabled = readBoolean(SettingKeys.NOTION_ENABLED, false)
-      val notionEnabled = includeNotion && savedNotionEnabled
-      val token = if (notionEnabled) readSetting(SettingKeys.NOTION_TOKEN).orEmpty() else ""
-      val databaseId = if (notionEnabled) readSetting(SettingKeys.NOTION_DB_ID).orEmpty() else ""
-      val notionConfigured = token.isNotBlank() && databaseId.isNotBlank()
-      val notionFetch =
-        if (notionEnabled && notionConfigured) NotionClient.fetchNotionEvents(token, databaseId)
-        else null
-      if (notionEnabled && !notionConfigured) {
-        warnings += "Add your Notion token and database/data-source ID to sync it"
-      }
-      notionFetch?.warnings?.let(warnings::addAll)
-      notionFetch?.error?.let(warnings::add)
-
-      val calendarCompleted =
-        !calendarEnabled || (calendarFetch?.let { it.permissionGranted && it.error == null } == true)
-      val notionCompleted =
-        !includeNotion || !savedNotionEnabled || (notionConfigured && notionFetch?.complete == true)
-      val completed = calendarCompleted && notionCompleted
-
-      val reconciliation =
-        database.withTransaction {
-          val pieces = mutableListOf<ReconcileResult>()
-
-          when {
-            !calendarEnabled -> pieces += replaceSourcesGlobally(DEVICE_SOURCES, emptyList())
-            calendarCompleted ->
-              pieces +=
-                replaceSourcesInRange(
-                  sources = DEVICE_SOURCES,
-                  incoming = calendarFetch?.events.orEmpty(),
-                  startInclusive = startMs,
-                  endExclusive = endMs,
-                )
-          }
-
-          when {
-            !includeNotion -> Unit
-            !savedNotionEnabled ->
-              pieces += replaceSourcesGlobally(listOf(EventSource.NOTION), emptyList())
-            notionFetch?.complete == true ->
-              pieces +=
-                replaceSourcesGlobally(listOf(EventSource.NOTION), notionFetch.events)
-            !notionFetch?.events.isNullOrEmpty() ->
-              // Incomplete pagination may refresh rows we did receive, but it
-              // must never imply that absent rows were deleted upstream.
-              pieces += upsertPartial(listOf(EventSource.NOTION), notionFetch.events)
-          }
-
-          if (completed && includeNotion) {
-            settingDao.insertSetting(
-              SystemSetting(SettingKeys.LAST_SYNC_AT, System.currentTimeMillis().toString())
-            )
-          }
-          briefingDao.deleteBriefingsOlderThan(System.currentTimeMillis() - BRIEF_RETENTION_MS)
-
-          ReconcileResult(
-            writtenCount = pieces.sumOf { it.writtenCount },
-            removedEvents = pieces.flatMap { it.removedEvents }.distinctBy { it.id },
-          )
-        }
-
-      SyncOutcome(
-        eventCount = reconciliation.writtenCount,
-        calendarPermissionMissing = permissionMissing,
-        warnings = warnings.distinct(),
-        removedEvents = reconciliation.removedEvents,
-        completed = completed,
-      )
+      SCHEDULE_LANE.sync(
+        commitLane = commitLane,
+        read = { readSources(startMs, endMs, includeNotion) },
+      ) { read, editedIds ->
+        commitSources(read, editedIds, startMs, endMs, includeNotion)
       }
     }
+
+  private suspend fun readSourceSettings(includeNotion: Boolean): SourceSettings {
+    val notionEnabled = readBoolean(SettingKeys.NOTION_ENABLED, false)
+    val needsNotion = includeNotion && notionEnabled
+    return SourceSettings(
+      calendarEnabled = readBoolean(SettingKeys.DEVICE_CALENDAR_ENABLED, true),
+      notionEnabled = notionEnabled,
+      notionToken = if (needsNotion) readSetting(SettingKeys.NOTION_TOKEN).orEmpty() else "",
+      notionDatabaseId = if (needsNotion) readSetting(SettingKeys.NOTION_DB_ID).orEmpty() else "",
+    )
+  }
+
+  /** Provider and network I/O only. It runs while edits go on, so it must not write anything. */
+  private suspend fun readSources(
+    startMs: Long,
+    endMs: Long,
+    includeNotion: Boolean,
+  ): SourceRead {
+    val settings = readSourceSettings(includeNotion)
+    return SourceRead(
+      settings = settings,
+      calendar =
+        if (settings.calendarEnabled) {
+          DeviceCalendarSync.fetchDeviceCalendars(context, startMs, endMs)
+        } else {
+          null
+        },
+      notion =
+        if (includeNotion && settings.notionEnabled && settings.notionConfigured) {
+          readNotion(settings.notionToken, settings.notionDatabaseId)
+        } else {
+          null
+        },
+    )
+  }
+
+  private suspend fun commitSources(
+    read: SourceRead,
+    editedIds: Set<String>,
+    startMs: Long,
+    endMs: Long,
+    includeNotion: Boolean,
+  ): SyncOutcome {
+    // The connections may have changed while the sources were being read. A source that is off now
+    // is cleared whatever was read; one that was turned on or repointed since has not been read.
+    val settings = readSourceSettings(includeNotion)
+    val calendarSuperseded = settings.calendarEnabled != read.settings.calendarEnabled
+    val notionSuperseded = includeNotion && !settings.sameNotion(read.settings)
+
+    val calendarFetch = read.calendar.takeUnless { calendarSuperseded }
+    val notionFetch = read.notion.takeUnless { notionSuperseded }
+
+    val warnings = mutableListOf<String>()
+    val permissionMissing = calendarFetch?.permissionGranted == false
+    calendarFetch?.error?.let(warnings::add)
+    if (
+      includeNotion && !notionSuperseded && settings.notionEnabled && !settings.notionConfigured
+    ) {
+      warnings += "Add your Notion token and database/data-source ID to sync it"
+    }
+    notionFetch?.warnings?.let(warnings::addAll)
+    notionFetch?.error?.let(warnings::add)
+
+    val calendarRead = calendarFetch?.let { it.permissionGranted && it.error == null } == true
+    val calendarCompleted = !settings.calendarEnabled || calendarRead
+    val notionCompleted =
+      !includeNotion || !settings.notionEnabled || notionFetch?.complete == true
+    val superseded = calendarSuperseded || notionSuperseded
+    val completed = calendarCompleted && notionCompleted && !superseded
+
+    val reconciliation =
+      database.withTransaction {
+        val pieces = mutableListOf<ReconcileResult>()
+
+        when {
+          !settings.calendarEnabled -> pieces += clearSources(DEVICE_SOURCES)
+          calendarRead ->
+            pieces +=
+              replaceSourcesInRange(
+                sources = DEVICE_SOURCES,
+                incoming = calendarFetch?.events.orEmpty(),
+                editedIds = editedIds,
+                startInclusive = startMs,
+                endExclusive = endMs,
+              )
+        }
+
+        when {
+          !includeNotion -> Unit
+          !settings.notionEnabled -> pieces += clearSources(listOf(EventSource.NOTION))
+          notionFetch?.complete == true ->
+            pieces +=
+              replaceSourcesGlobally(listOf(EventSource.NOTION), notionFetch.events, editedIds)
+          !notionFetch?.events.isNullOrEmpty() ->
+            // Incomplete pagination may refresh rows we did receive, but it
+            // must never imply that absent rows were deleted upstream.
+            pieces += upsertPartial(listOf(EventSource.NOTION), notionFetch.events, editedIds)
+        }
+
+        if (completed && includeNotion) {
+          settingDao.insertSetting(
+            SystemSetting(SettingKeys.LAST_SYNC_AT, System.currentTimeMillis().toString())
+          )
+        }
+        briefingDao.deleteBriefingsOlderThan(System.currentTimeMillis() - BRIEF_RETENTION_MS)
+
+        ReconcileResult(
+          writtenCount = pieces.sumOf { it.writtenCount },
+          removedEvents = pieces.flatMap { it.removedEvents }.distinctBy { it.id },
+        )
+      }
+
+    return SyncOutcome(
+      eventCount = reconciliation.writtenCount,
+      calendarPermissionMissing = permissionMissing,
+      warnings = warnings.distinct(),
+      removedEvents = reconciliation.removedEvents,
+      completed = completed,
+      superseded = superseded,
+    )
+  }
+
+  private fun reconcile(
+    incoming: List<BriefingEvent>,
+    sources: List<String>,
+    existing: List<BriefingEvent>,
+    editedIds: Set<String>,
+  ): Reconciliation =
+    SyncMergePolicy.reconcile(
+      incoming = SyncMergePolicy.scopedToSources(incoming, sources),
+      existingEvents = existing,
+      editedIds = editedIds,
+      sameEntry = DeviceCalendarSync::sameEntry,
+      providerIdOf = { DeviceCalendarSync.providerEventId(it.id) },
+    )
+
+  /** The source is switched off, so an edit made during the read does not keep its row either. */
+  private suspend fun clearSources(sources: List<String>): ReconcileResult {
+    val existing = eventDao.getEventsBySources(sources)
+    eventDao.clearEventsBySources(sources)
+    return ReconcileResult(removedEvents = existing)
+  }
 
   private suspend fun replaceSourcesGlobally(
     sources: List<String>,
     incoming: List<BriefingEvent>,
+    editedIds: Set<String>,
   ): ReconcileResult {
-    val existing = eventDao.getEventsBySources(sources)
-    val merged =
-      SyncMergePolicy.merge(SyncMergePolicy.scopedToSources(incoming, sources), existing, { DeviceCalendarSync.providerEventId(it.id) })
-    val incomingIds = merged.mapTo(mutableSetOf()) { it.id }
+    val result = reconcile(incoming, sources, eventDao.getEventsBySources(sources), editedIds)
     eventDao.clearEventsBySources(sources)
-    if (merged.isNotEmpty()) eventDao.insertEvents(merged)
-    return ReconcileResult(
-      writtenCount = merged.size,
-      removedEvents = existing.filterNot { it.id in incomingIds },
-    )
+    return rewrite(result)
   }
 
   private suspend fun replaceSourcesInRange(
     sources: List<String>,
     incoming: List<BriefingEvent>,
+    editedIds: Set<String>,
     startInclusive: Long,
     endExclusive: Long,
   ): ReconcileResult {
-    val existing = eventDao.getEventsBySourcesInRange(sources, startInclusive, endExclusive)
     val scopedIncoming =
       incoming.filter { it.startTime < endExclusive && it.endTime > startInclusive }
-    val merged =
-      SyncMergePolicy.merge(SyncMergePolicy.scopedToSources(scopedIncoming, sources), existing, { DeviceCalendarSync.providerEventId(it.id) })
-    val incomingIds = merged.mapTo(mutableSetOf()) { it.id }
+    val existing = eventDao.getEventsBySourcesInRange(sources, startInclusive, endExclusive)
+    val result = reconcile(scopedIncoming, sources, existing, editedIds)
     eventDao.clearEventsBySourcesInRange(sources, startInclusive, endExclusive)
-    if (merged.isNotEmpty()) eventDao.insertEvents(merged)
-    return ReconcileResult(
-      writtenCount = merged.size,
-      removedEvents = existing.filterNot { it.id in incomingIds },
-    )
+    return rewrite(result)
+  }
+
+  /** Writes back what a cleared source should hold. */
+  private suspend fun rewrite(result: Reconciliation): ReconcileResult {
+    val rows = result.refreshed + result.kept
+    if (rows.isNotEmpty()) eventDao.insertEvents(rows)
+    return ReconcileResult(writtenCount = rows.size, removedEvents = result.absent)
   }
 
   private suspend fun upsertPartial(
     sources: List<String>,
     incoming: List<BriefingEvent>,
+    editedIds: Set<String>,
   ): ReconcileResult {
-    val existing = eventDao.getEventsBySources(sources)
-    val merged =
-      SyncMergePolicy.merge(SyncMergePolicy.scopedToSources(incoming, sources), existing, { DeviceCalendarSync.providerEventId(it.id) })
-    if (merged.isNotEmpty()) eventDao.insertEvents(merged)
-    return ReconcileResult(writtenCount = merged.size)
+    val result = reconcile(incoming, sources, eventDao.getEventsBySources(sources), editedIds)
+    if (result.refreshed.isNotEmpty()) eventDao.insertEvents(result.refreshed)
+    return ReconcileResult(writtenCount = result.refreshed.size)
   }
 
   suspend fun loadSampleDay(dayStartMs: Long) =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
         eventDao.insertEvents(DeviceCalendarSync.sampleDay(ScheduleAnalysis.startOfDay(dayStartMs)))
       }
     }
 
   suspend fun clearSampleData() =
     withContext(Dispatchers.IO) {
-      SCHEDULE_MUTEX.withLock {
+      SCHEDULE_LANE.edit {
         eventDao.clearEventsBySources(listOf(EventSource.SAMPLE))
       }
     }
@@ -1193,7 +1308,7 @@ class BriefingRepository(private val context: Context) {
     private val SECRET_SETTING_KEYS = setOf(SettingKeys.NOTION_TOKEN, SettingKeys.GEMINI_KEYS)
     private val SECRET_MUTEX = Mutex()
     /** Serializes every source reconciliation and direct event mutation process-wide. */
-    private val SCHEDULE_MUTEX = Mutex()
+    private val SCHEDULE_LANE = ScheduleLane()
     private val DEVICE_SOURCES =
       listOf(EventSource.GOOGLE, EventSource.SAMSUNG, EventSource.DEVICE)
     private const val BRIEF_RETENTION_MS = 60L * 24 * 60 * 60 * 1000
