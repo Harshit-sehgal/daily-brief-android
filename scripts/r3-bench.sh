@@ -17,6 +17,7 @@ install() {
   adb shell cmd package compile -m speed -f "$pkg"
 }
 cell() { # variant cell n [d]
+  adb shell pm clear $pkg >/dev/null
   adb logcat -c
   timeout 420 adb shell am instrument -w -e class com.example.R3Data \
     -e n "$3" -e d "${4:-1500}" -e cell "$2" -e variant "$1" \
@@ -36,21 +37,19 @@ for v in $variants; do
   case $set_ in
   screens)
     for n in 0 300 3000 10000; do cell $v home $n; done
-    cell $v home 3000 100
-    cell $v home 20000
     cell $v outline 3000
     cell $v gantt 3000
     ;;
   data)
-    for n in 200 1000; do cell $v typing $n; done
-    for n in 200 1000; do cell $v settings $n; done
-    for n in 300 1000 5000; do cell $v sync $n; done
-    cell $v secrets 1
-    for n in 200 1000; do cell $v widget $n; done
-    for n in 1000 5000; do cell $v backup $n; done
-    for n in 900 1500 3000; do cell $v columns $n; done
-    cell $v idle 3000
-    cell $v soak 3000
+    for n in 0 200 1000; do cell $v typing $n; done
+    cell $v typingBusy 200
+    if [ $v = base ]; then
+      for n in 900 1500 3000; do cell $v columns $n; done
+      cell $v notion 1000 300
+      cell $v notion 1000 0
+      cell $v sync 300
+      cell $v sync 1000
+    fi
     ;;
   esac
 done

@@ -132,6 +132,8 @@ class R3Data {
       "idle" -> idle()
       "soak" -> soak()
       "columns" -> columns()
+      "notion" -> notion()
+      "typingBusy" -> typing(busyDatabase = true)
       else -> error("no such cell")
     }
   }
@@ -229,7 +231,21 @@ class R3Data {
       val vm = launch()
       SystemClock.sleep(6_000)
       out("commitments=${vm.planCommitments.value.size}")
-      repeat(5) { act("syncUnchangedAppOpen") { vm.sync(announce = false) } }
+      repeat(5) {
+        QueryTape.seen.clear()
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val a0 = allocated()
+        val t0 = System.nanoTime()
+        inst.runOnMainSync { vm.sync(announce = false) }
+        SystemClock.sleep(300)
+        waitFor("sync") { !vm.isSyncing.value }
+        val done = (System.nanoTime() - t0) / 1e6
+        SystemClock.sleep(1_500)
+        out(
+          "syncUnchangedAppOpen ms=%.0f cpu=${android.os.Process.getElapsedCpuTime() - cpu} allocMb=%.1f statements=${QueryTape.seen.size}"
+            .format(Locale.US, done, (allocated() - a0) / 1e6)
+        )
+      }
     } finally {
       cr.delete(calUri.let(::adapter), null, null)
     }
@@ -248,7 +264,7 @@ class R3Data {
   }
 
   /** A person typing into the Plan's search box, one key every 90 ms. */
-  private fun typing() {
+  private fun typing(busyDatabase: Boolean = false) {
     runBlocking {
       reset("Plan", "Outline")
       seedTasks(n)
@@ -261,7 +277,16 @@ class R3Data {
     waitFor("field") { find("outline_query") != null }
     val text = "prepare the quarterly review"
     val keys = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD)
-    listOf(150L, 90L, 90L, 60L).forEach { gap ->
+    val stop = java.util.concurrent.atomic.AtomicBoolean()
+    val writer = Thread {
+      // Another job writing, as a sync or a bulk move does: 60 ms in the database, 60 ms out.
+      while (!stop.get()) {
+        runBlocking { db.withTransaction { repo.writeSetting("r3_probe", "x"); SystemClock.sleep(60) } }
+        SystemClock.sleep(60)
+      }
+    }
+    if (busyDatabase) writer.start()
+    listOf(200L, 150L, 90L, 90L, 60L).forEach { gap ->
       inst.runOnMainSync { vm.setOutlineQuery("") }
       SystemClock.sleep(1_500)
       tap("outline_query")
@@ -284,6 +309,7 @@ class R3Data {
       )
       echoes.clear()
     }
+    stop.set(true)
   }
 
   private fun secrets() {
@@ -398,7 +424,68 @@ class R3Data {
         } catch (e: Throwable) {
           "THREW ${e.javaClass.simpleName}: ${e.message?.take(160)}"
         }
-      out("renameColumn ms=%.0f $result".format(Locale.US, (System.nanoTime() - t) / 1e6))
+      val row = db.openHelper.readableDatabase.query("SELECT MAX(LENGTH(beforeJson) + LENGTH(afterJson)) FROM plan_mutations").use { it.moveToFirst(); it.getLong(0) }
+      out("renameColumn rowBytes=$row ms=%.0f $result".format(Locale.US, (System.nanoTime() - t) / 1e6))
+    }
+  }
+
+  /** Notion answers from inside the app: [n] rows of about 2.4 KB, [d] ms a call, then a call that is dropped. */
+  private fun notion() {
+    var calls = 0
+    var bytes = 0L
+    var dropAt = -1
+    val rows = org.json.JSONArray()
+    repeat(100) { i ->
+      rows.put(
+        org.json.JSONObject(
+          """{"object":"page","id":"PAGEID$i","created_time":"2026-01-01T00:00:00.000Z","last_edited_time":"2026-01-01T00:00:00.000Z",
+          "parent":{"type":"data_source_id","data_source_id":"x"},"url":"https://www.notion.so/x","properties":{
+          "Name":{"id":"title","type":"title","title":[{"type":"text","text":{"content":"Ship the thing $i"},"annotations":{"bold":false,"italic":false,"color":"default"},"plain_text":"Ship the thing $i"}]},
+          "Date":{"id":"a","type":"date","date":{"start":"2026-12-${"%02d".format(1 + i % 28)}","end":null,"time_zone":null}},
+          "Status":{"id":"b","type":"status","status":{"id":"1","name":"In progress","color":"blue"}},
+          "Notes":{"id":"c","type":"rich_text","rich_text":[{"type":"text","text":{"content":"${text(i).take(1400)}"},"plain_text":"${text(i).take(1400)}"}]}}}"""
+        )
+      )
+    }
+    val pages = (n + 99) / 100
+    com.example.data.api.NotionClient.client =
+      okhttp3.OkHttpClient.Builder()
+        .addInterceptor { chain ->
+          SystemClock.sleep(d.toLong())
+          val call = calls++
+          if (call == dropAt) throw java.io.IOException("connection dropped")
+          val body =
+            if (call == 0) """{"object":"database","data_sources":[{"id":"ds"}]}"""
+            else """{"results":${rows.toString().replace("PAGEID", "p$call-")},"has_more":${call < pages},"next_cursor":"c$call"}"""
+          bytes += body.length
+          okhttp3.Response.Builder()
+            .request(chain.request())
+            .protocol(okhttp3.Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(okhttp3.ResponseBody.create(null, body))
+            .build()
+        }
+        .build()
+    runBlocking {
+      reset("Home", null)
+      repo.writeSetting(SettingKeys.DEVICE_CALENDAR_ENABLED, "false")
+      repo.writeSetting(SettingKeys.NOTION_TOKEN, "t")
+      repo.writeSetting(SettingKeys.NOTION_DB_ID, "ds")
+      repo.writeSetting(SettingKeys.NOTION_ENABLED, "true")
+      for (drop in listOf(-1, -1, -1, pages - 1)) {
+        calls = 0
+        bytes = 0
+        dropAt = drop
+        val cpu = android.os.Process.getElapsedCpuTime()
+        val t = System.nanoTime()
+        val outcome = repo.syncSchedules(today - 7 * DAY, today + 30 * DAY)
+        out(
+          "notionSync drop=$drop ms=%.0f cpu=${android.os.Process.getElapsedCpuTime() - cpu} calls=$calls bytes=$bytes written=${outcome.eventCount} completed=${outcome.completed} ${outcome.warnings}"
+            .format(Locale.US, (System.nanoTime() - t) / 1e6)
+        )
+      }
+      repo.writeSetting(SettingKeys.NOTION_ENABLED, "false")
     }
   }
 

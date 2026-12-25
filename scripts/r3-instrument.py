@@ -19,3 +19,10 @@ t = f.read_text()
 mark = "              .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1, 2)\n"
 assert t.count(mark) == 1
 f.write_text(t.replace(mark, mark + "              .setQueryCallback(RoomDatabase.QueryCallback { sql, _ -> QueryTape.add(sql) }, java.util.concurrent.Executor { it.run() })\n"))
+
+# The bench answers for Notion itself, so its client has to be replaceable.
+f = pathlib.Path("apps/android/src/main/java/com/example/data/api/NotionClient.kt")
+t = f.read_text()
+mark = "  private val client =\n"
+assert t.count(mark) == 1
+f.write_text(t.replace(mark, "  var client: OkHttpClient =\n"))
