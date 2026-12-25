@@ -299,7 +299,8 @@ Baseline verified at WP-1 start: 222 engine / 179 app tests, 0 failures.
   `daily-brief-plan.pdf`; overflow item "Export plan (PDF)").
 - `43dea69` — encrypted backup/restore: `RowBackupCodec` (MAGIC `dailybrief-backup`
   v1, single-pass escape/unescape) + 5 tests; `SecretStore.encryptBackup`/
-  `decryptBackup` (AES-GCM, purpose-bound AAD); `BackupManager` (whitelisted
+  `decryptBackup` (AES-GCM, purpose-bound AAD; since `v2:` the Keystore key wraps a
+  per-file key, because Android 7's Keystore cuts large input short); `BackupManager` (whitelisted
   export tables, child-first delete incl. `plan_mutations`, FK off during restore
   transaction, events deliberately not backed up); ViewModel `exportBackup`/
   `restoreBackup`; Settings DataSection `BackupDisclosure` with confirm dialog;
