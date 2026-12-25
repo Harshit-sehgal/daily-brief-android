@@ -10,6 +10,7 @@ import com.example.data.model.PlanBoard
 import com.example.data.model.PlanColumn
 import com.example.data.model.PlanItem
 import com.example.data.model.PlanMutation
+import com.example.data.repository.PlanItemInput
 import com.example.data.repository.PlanRepository
 import com.example.data.repository.PlanUndoStatus
 import kotlinx.coroutines.flow.first
@@ -92,8 +93,8 @@ class PlanJournalLargeRowInstrumentedTest {
 
   @Test
   fun anUndoEntryOverTwoMegabytesIsListedAndUndone() = runBlocking {
-    seed(items = 400, notes = "n".repeat(4_000))
-    val ids = dao.getAllItems(boardId).map(PlanItem::id)
+    // Moving a project in the task editor journals every one of its tasks in full, notes included.
+    seed(items = 400, notes = "n".repeat(4_000), underFirst = true)
     val columnId = "large_row_column_$token"
     dao.insertColumn(
       PlanColumn(
@@ -107,7 +108,16 @@ class PlanJournalLargeRowInstrumentedTest {
       )
     )
     val before = dao.getAllItems(boardId).associateBy(PlanItem::id)
-    repository.moveItemsToColumnAtomicallyWithUndo(ids, columnId, boardId)
+    val project = requireNotNull(dao.getItem("large_${token}_0"))
+    repository.saveItemWithUndo(
+      PlanItemInput(
+        id = project.id,
+        boardId = boardId,
+        columnId = columnId,
+        title = project.title,
+        notes = project.notes.orEmpty(),
+      )
+    )
 
     val history = repository.observeMutationHistory(boardId, 200).first()
     val move = history.first()
@@ -182,7 +192,8 @@ class PlanJournalLargeRowInstrumentedTest {
       )
     )
 
-  private suspend fun seed(items: Int, notes: String) {
+  /** [underFirst] makes every task but the first a subtask of it. */
+  private suspend fun seed(items: Int, notes: String, underFirst: Boolean = false) {
     repository.ensureCatalog()
     dao.insertBoard(
       PlanBoard(
@@ -199,6 +210,7 @@ class PlanJournalLargeRowInstrumentedTest {
         PlanItem(
           id = "large_${token}_$i",
           boardId = boardId,
+          parentId = if (underFirst && i > 0) "large_${token}_0" else null,
           title = "Task $i",
           notes = notes,
           rank = (i + 1) * 1_000L,
