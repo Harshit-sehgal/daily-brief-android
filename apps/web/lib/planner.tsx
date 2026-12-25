@@ -27,7 +27,7 @@ import { addDays, startOfDay, weekStart } from "./format";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
 import type { Jot } from "./jot";
-import { crossOut, sendJot } from "./outbox";
+import { crossOut, refused, sendJot, withUnsent } from "./outbox";
 import type {
   BaselineComparison,
   BaselineSnapshot,
@@ -203,7 +203,7 @@ function usePlannerState() {
     ]);
     if (read !== reads.current) return;
     setProjects(ps);
-    setTasks(allTasks);
+    setTasks(withUnsent(allTasks, ps));
     setToday(td);
     setSchedule(planningSettings);
     setPortfolio(pf);
@@ -228,8 +228,8 @@ function usePlannerState() {
         try {
           await sendJot(item);
         } catch (e) {
-          // Still offline: keep the rest. Refused by the server: drop it, or it blocks the queue for good.
-          if (!(e instanceof ApiError)) break;
+          // No server to be had: keep the rest. Refused by it: drop it, or it blocks the queue for good.
+          if (!refused(e)) break;
         }
         crossOut(item.task.id);
       }
@@ -259,13 +259,7 @@ function usePlannerState() {
     const kept: Snapshot | null = loadSnapshot(workspaceId);
     if (kept) {
       setProjects((v) => v ?? kept.projects);
-      // Jots still waiting to be sent are part of the page: reopening the notebook
-      // offline must show them, or they would look lost.
-      const inboxId = kept.projects.find((x) => x.isDefault)?.id ?? "b1";
-      const unsent = loadOutbox()
-        .filter((w) => !kept.tasks.some((t) => t.id === w.task.id))
-        .map((w) => ({ ...w.task, boardId: w.projectId ?? inboxId }));
-      setTasks((v) => v ?? [...unsent, ...kept.tasks]);
+      setTasks((v) => v ?? withUnsent(kept.tasks, kept.projects));
       setToday((v) => v ?? kept.today);
       setSchedule((v) => v ?? kept.schedule);
       setPortfolio((v) => v ?? kept.portfolio);
@@ -670,9 +664,10 @@ function usePlannerState() {
           try {
             await sendJot(w);
           } catch (e) {
-            if (!(e instanceof ApiError)) {
-              // No signal: this one and the rest stay in the outbox.
+            if (!refused(e)) {
+              // No signal, or nobody behind it: this one and the rest stay in the outbox.
               setWaiting(loadOutbox().length);
+              if (e instanceof ApiError) setError(`“${w.task.title}” is kept here and will be sent later: ${e.message}`);
               return false;
             }
             setTasks((list) => list?.filter((t) => t.id !== w.task.id) ?? list);
@@ -778,7 +773,7 @@ function usePlannerState() {
           client.portfolio(),
         ]);
         setBoard(nextBoard);
-        setTasks(allTasks);
+        setTasks(withUnsent(allTasks, projects ?? []));
         setPortfolio(pf);
         touch();
         return true;
