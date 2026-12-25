@@ -229,6 +229,13 @@ interface PlanDao {
   fun observePlanItemSchedules(boardId: String): Flow<List<PlanItemSchedule>>
 
   @Query(
+    "SELECT plan_item_schedules.* FROM plan_item_schedules " +
+      "INNER JOIN plan_items ON plan_items.id = plan_item_schedules.planItemId " +
+      "WHERE plan_items.boardId = :boardId"
+  )
+  suspend fun getPlanItemSchedulesForBoard(boardId: String): List<PlanItemSchedule>
+
+  @Query(
     "SELECT work_schedules.* FROM work_schedules " +
       "INNER JOIN plan_item_schedules " +
       "ON plan_item_schedules.workScheduleId = work_schedules.id " +
@@ -312,6 +319,8 @@ interface PlanDao {
   @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertItem(item: PlanItem)
 
   @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertBlock(block: PlanBlock)
+
+  @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertBlocks(blocks: List<PlanBlock>)
 
   @Insert(onConflict = OnConflictStrategy.ABORT)
   suspend fun insertDependency(dependency: PlanDependency)
