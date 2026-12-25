@@ -53,7 +53,8 @@ jobs:
 
   rendered-journey:
     name: Rendered web command-center journey
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.60 installs no browser on ubuntu-latest, which is now 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
 
     steps:
@@ -97,7 +98,8 @@ jobs:
 
   notebook-gestures:
     name: Notebook gestures and offline, against the mock API
-    runs-on: ubuntu-latest
+    # Pinned: Playwright 1.60 installs no browser on ubuntu-latest, which is now 26.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
 
     steps:
