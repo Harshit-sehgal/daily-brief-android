@@ -114,6 +114,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -128,6 +129,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.GanttLayout
@@ -1195,6 +1197,7 @@ private fun GanttTable(
 ) {
   val horizontalScroll = rememberScrollState()
   val density = LocalDensity.current
+  val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
   var timelineViewportWidthPixels by remember { mutableIntStateOf(0) }
   val window = LocalWindowWidth.current
   // A label that breaks "Migrate" into "Migr / ate" is not a label. On the full page the column can
@@ -1293,26 +1296,29 @@ private fun GanttTable(
     }
     Box(
       modifier =
-        Modifier.fillMaxWidth().pointerInput(rangeDays, selectedMoveBlockId) {
-          // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
-          // buttons keep reporting the truth. Move mode owns the pointer instead.
-          if (selectedMoveBlockId != null) return@pointerInput
-          detectPinch { centroid, zoom ->
-            pinchScale *= zoom
-            val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
-            if (next != rangeDays) {
-              val timelineX = centroid.x - labelWidth.toPx() + horizontalScroll.value
-              onZoom(next, (timelineX / canvasWidthPixels).coerceIn(0f, 1f))
-              pinchScale = 1f
+        Modifier.fillMaxWidth()
+          .pointerInput(rangeDays, selectedMoveBlockId, rightToLeft) {
+            // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
+            // buttons keep reporting the truth. Move mode owns the pointer instead.
+            if (selectedMoveBlockId != null) return@pointerInput
+            detectPinch { centroid, zoom ->
+              pinchScale *= zoom
+              val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
+              if (next != rangeDays) {
+                val fromStart = if (rightToLeft) size.width - centroid.x else centroid.x
+                val timelineX = fromStart - labelWidth.toPx() + horizontalScroll.value
+                onZoom(next, (timelineX / canvasWidthPixels).coerceIn(0f, 1f))
+                pinchScale = 1f
+              }
             }
           }
-        }
     ) {
       GanttLinkOverlay(
         connectors = connectorPlan.connectors,
         slackBands = slackBands,
         canvasWidthPixels = canvasWidthPixels,
         horizontalOffset = { -horizontalScroll.value.toFloat() },
+        rightToLeft = rightToLeft,
         verticalOffset = {
           val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
           if (first == null || first.index >= rows.size) null
@@ -1636,6 +1642,7 @@ private fun GanttLinkOverlay(
   slackBands: List<GanttSlackBand>,
   canvasWidthPixels: Float,
   horizontalOffset: () -> Float,
+  rightToLeft: Boolean,
   /** Where the first row's top sits, or null while the list has not been laid out. */
   verticalOffset: () -> Float?,
   modifier: Modifier = Modifier,
@@ -1647,13 +1654,15 @@ private fun GanttLinkOverlay(
   Canvas(modifier = modifier) {
     val originX = horizontalOffset()
     val originY = verticalOffset() ?: return@Canvas
+    // Bars are placed from the start edge, which is the right one in a right-to-left layout.
+    fun across(fromStart: Float) = if (rightToLeft) size.width - fromStart else fromStart
     slackBands.forEach { band ->
-      val left = originX + (band.fromPosition * canvasWidthPixels).toFloat()
-      val right = originX + (band.toPosition * canvasWidthPixels).toFloat()
+      val start = originX + (band.fromPosition * canvasWidthPixels).toFloat()
+      val end = originX + (band.toPosition * canvasWidthPixels).toFloat()
       drawRect(
         color = slackColor.copy(alpha = 0.12f),
-        topLeft = Offset(left, 0f),
-        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(1f), size.height),
+        topLeft = Offset(minOf(across(start), across(end)), 0f),
+        size = androidx.compose.ui.geometry.Size((end - start).coerceAtLeast(1f), size.height),
       )
     }
     connectors.forEach { connector ->
@@ -1666,9 +1675,9 @@ private fun GanttLinkOverlay(
       val alpha = if (connector.critical) 0.75f else 0.45f
       val elbow = if (connector.backwards) fromX + 8.dp.toPx() else (fromX + toX) / 2f
       listOf(
-        Offset(fromX, fromY) to Offset(elbow, fromY),
-        Offset(elbow, fromY) to Offset(elbow, toY),
-        Offset(elbow, toY) to Offset(toX, toY),
+        Offset(across(fromX), fromY) to Offset(across(elbow), fromY),
+        Offset(across(elbow), fromY) to Offset(across(elbow), toY),
+        Offset(across(elbow), toY) to Offset(across(toX), toY),
       )
         .forEach { (start, end) ->
           drawLine(color = color, start = start, end = end, strokeWidth = 2f, alpha = alpha)
