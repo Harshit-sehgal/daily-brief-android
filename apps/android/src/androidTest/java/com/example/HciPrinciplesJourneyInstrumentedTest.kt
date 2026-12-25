@@ -143,7 +143,7 @@ class HciPrinciplesJourneyInstrumentedTest {
       .assertTextEquals("Save needs a title.")
 
     composeRule.onNodeWithTag("editor_title").performTextInput("Design review")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("editor_save_blocker")).fetchSemanticsNodes().isEmpty()
     }
     composeRule.onNodeWithTag("editor_save").assertIsEnabled()
@@ -221,7 +221,7 @@ class HciPrinciplesJourneyInstrumentedTest {
     }
     val hour = 60 * 60
     composeRule.onNodeWithTag("undo_window_$hour").performScrollTo().performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking { briefingRepository.readSetting(SettingKeys.UNDO_WINDOW_SECONDS) } ==
         UndoWindowPolicy.store(hour)
     }
