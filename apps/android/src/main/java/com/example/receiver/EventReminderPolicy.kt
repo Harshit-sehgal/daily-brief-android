@@ -34,6 +34,9 @@ object EventReminderPolicy {
    */
   const val MAX_ARMED = 450
 
+  /** How many of the nearest reminders are replaced in place, never taken off first. */
+  const val NEAREST_KEPT_ARMED = 20
+
   /** How long armed reminders are believed without laying them all down again. */
   const val MAX_TRUST_MS = 24 * 60 * 60_000L
 
@@ -51,6 +54,13 @@ object EventReminderPolicy {
       .take(MAX_ARMED)
       .map { ReminderSpec(it.id, it.title, timeLabel(it.startTime), it.startTime - leadMs) }
   }
+
+  /**
+   * When the next maintenance pass runs. With every place taken, reminders are waiting for one, so
+   * it runs once half have fired, however crowded the day is, instead of waiting for the night.
+   */
+  fun maintenanceAt(nightlyMs: Long, wanted: List<ReminderSpec>): Long =
+    if (wanted.size < MAX_ARMED) nightlyMs else minOf(nightlyMs, wanted[MAX_ARMED / 2].triggerAtMs)
 
   /**
    * [armed] is what is known to be armed, or null when nothing can be assumed, in which case every

@@ -75,6 +75,7 @@ import com.example.ui.theme.Accents
 import com.example.ui.theme.UiDensity
 import com.example.ui.theme.toViewZoom
 import com.example.receiver.BriefingAndReminderReceiver
+import com.example.receiver.ReminderRequest
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -3160,7 +3161,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     viewModelScope.launch {
       repository.writeSetting(SettingKeys.REMINDERS_ENABLED, enabled.toString())
-      refreshAllReminders(forceEnabled = enabled)
+      refreshAllReminders()
     }
   }
 
@@ -3321,25 +3322,18 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
    * Always hands over the complete set, even after one edit: replaceEventReminders cancels whatever
    * is missing from its list and leaves the unchanged ones alone.
    */
-  private suspend fun refreshAllReminders(
-    forceEnabled: Boolean? = null,
-    rebuild: Boolean = false,
-  ) {
-    val now = System.currentTimeMillis()
-    val upcoming =
-      repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15))
-    val enabled =
-      (forceEnabled
-        ?: (repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull()
-          ?: false)) && _reminderNotificationsAvailable.value
-    AlarmScheduler.replaceEventReminders(
-      context = appContext,
-      previous = upcoming,
-      events = upcoming,
-      leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
-      enabled = enabled,
-      rebuild = rebuild,
-    )
+  private suspend fun refreshAllReminders(rebuild: Boolean = false) {
+    AlarmScheduler.replaceEventReminders(appContext, rebuild) {
+      val now = System.currentTimeMillis()
+      ReminderRequest(
+        events = repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15)),
+        leadMinutes =
+          repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
+        enabled =
+          (repository.readSetting(SettingKeys.REMINDERS_ENABLED)?.toBooleanStrictOrNull()
+            ?: false) && _reminderNotificationsAvailable.value,
+      )
+    }
   }
 
   private suspend fun persistedBoards(): List<String> =
