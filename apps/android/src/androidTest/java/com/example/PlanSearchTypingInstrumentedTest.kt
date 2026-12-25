@@ -3,6 +3,7 @@ package com.example
 import android.os.SystemClock
 import android.view.KeyCharacterMap
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -76,7 +77,7 @@ class PlanSearchTypingInstrumentedTest {
       .onNodeWithTag("outline_query")
       .fetchSemanticsNode()
       .config
-      .getOrElse(SemanticsProperties.EditableText) { null }
+      .getOrNull(SemanticsProperties.EditableText)
       ?.text
 
   private fun type(text: String) {
