@@ -131,15 +131,16 @@ export default function PlannerScreen() {
     setSession(s);
     // None of these reads needs another's answer, and on a phone every wait is a round trip,
     // so they leave together.
+    const projectList = client.listProjectsCached();
     const planning = Promise.all([
-      client.listProjectsCached(),
+      projectList,
       client.listTasksCached(),
       client.planningSettingsCached(),
     ]);
     const blocks = client.planBlocks();
     const strip = client.portfolioCached();
     // Each is awaited below; this only keeps an early failure from being reported as unhandled.
-    for (const read of [planning, blocks, strip]) read.catch(() => undefined);
+    for (const read of [projectList, planning, blocks, strip]) read.catch(() => undefined);
     try {
       // On the first open, show the pages this device kept. The task set, the schedule and
       // the blocks deliberately do not come from there: Plan stays off until they are read.
@@ -150,6 +151,12 @@ export default function PlannerScreen() {
           select(defaultProject(keptProjects));
           setPortfolio(keptStrip);
         }
+      }
+      // Nothing kept: the board needs only the project list, not the larger reads beside it.
+      if (selected.current === null) {
+        const first = await projectList;
+        setProjects(first.data);
+        select(defaultProject(first.data));
       }
       const early = selected.current;
       const earlyBoard = early ? loadBoard(early) : null;
