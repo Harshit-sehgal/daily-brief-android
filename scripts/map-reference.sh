@@ -59,15 +59,52 @@ if [ "$SET" = b ]; then
     adb shell am kill $PKG; sleep 2; mid=$(adb shell pidof $PKG | tr -d '\r')
     adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/com.example.MainActivity >/dev/null; sleep 7
     after=$(names); p2=$(adb shell pidof $PKG | tr -d '\r')
-    echo "DEATH $map pid $p1 -> '$mid' -> $p2"; echo "  before: $before"; echo "  after:  $after"
+    echo "DEATH $map pid $p1 -> '$mid' -> $p2"; echo "  before: $before"; echo "  after:  $after"; echo "  on screen: $(dump | grep -oE 'text="[^"]+"' | head -12 | tr '\n' ' ')"
     [ "$before" = "$after" ] && echo "DEATH $map SAME PLACE" || echo "DEATH $map MOVED"
   done
   adb shell settings delete global dailybrief_map
 fi
 if [ "$SET" = talkback ]; then
-  adb shell pm list packages | grep -iE 'talkback|accessib|marvin'
-  adb shell dumpsys accessibility | head -40 | cut -c1-300
-  adb shell getprop ro.build.type
-  adb root; adb shell getevent -pl | grep -E 'add device|name|ABS_MT' | head -40
+  TB=$(adb shell pm list packages | tr -d '\r' | grep -x 'package:com.google.android.marvin.talkback')
+  if [ -z "$TB" ]; then echo "TALKBACK is not on this image"; exit 0; fi
+  adb shell dumpsys package com.google.android.marvin.talkback | grep -m2 -E 'versionName|versionCode'
+  adb root; sleep 3; adb wait-for-device
+  DEV=$(adb shell getevent -pl | tr -d '\r' | awk '/add device/{d=$4} /virtio_input_multi_touch_1"/{print d}' | head -1)
+  [ -z "$DEV" ] && DEV=$(adb shell getevent -pl | tr -d '\r' | awk '/add device/{d=$4} /ABS_MT_POSITION_X/{print d; exit}')
+  echo "TOUCH device $DEV"
+  adb shell chmod 666 "$DEV"; adb shell setenforce 0
+  python3 - "$DEV" <<'P'
+import struct,sys,os
+dev=sys.argv[1]
+ev=lambda t,c,v: struct.pack('<qqHHi',0,0,t,c,v)
+def down(x,y,i): return ev(3,0x2f,0)+ev(3,0x39,i)+ev(3,0x35,x)+ev(3,0x36,y)+ev(3,0x3a,500)+ev(3,0x30,60)+ev(0,0,0)
+def move(x,y): return ev(3,0x2f,0)+ev(3,0x35,x)+ev(3,0x36,y)+ev(0,0,0)
+def up(): return ev(3,0x2f,0)+ev(3,0x39,-1)+ev(0,0,0)
+os.makedirs('/tmp/g',exist_ok=True)
+def write(name,frames):
+    sh=[]
+    for k,(b,wait) in enumerate(frames):
+        open(f'/tmp/g/{name}{k}.bin','wb').write(b); sh.append(f'cat /data/local/tmp/{name}{k}.bin > {dev}\nsleep {wait}')
+    open(f'/tmp/g/{name}.sh','w').write('\n'.join(sh)+'\n')
+y=16000
+write('right',[(down(8000,y,71),0.01)]+[(move(8000+2500*k,y),0.01) for k in range(1,7)]+[(up(),0)])
+write('left',[(down(24000,y,72),0.01)]+[(move(24000-2500*k,y),0.01) for k in range(1,7)]+[(up(),0)])
+write('doubletap',[(down(16000,y,73),0.03),(up(),0.07),(down(16000,y,74),0.03),(up(),0)])
+P
+  adb push /tmp/g/. /data/local/tmp/ >/dev/null; adb shell chmod 666 '/data/local/tmp/*.bin' '/data/local/tmp/*.sh'
+  adb shell pm clear $PKG >/dev/null
+  adb shell pm grant com.google.android.marvin.talkback android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+  adb shell settings put secure enabled_accessibility_services com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService
+  adb shell settings put secure accessibility_enabled 1
+  sleep 12
+  echo "TOP $(adb shell dumpsys activity activities | grep -m1 -i resumed | cut -c1-200)"
+  adb shell dumpsys accessibility | grep -iE 'touchExploration|Bound services|Enabled services' | head -4 | cut -c1-250
+  adb shell input keyevent 3; sleep 2
+  for page in false true; do
+    adb logcat -c || true; adb shell pm clear $PKG >/dev/null
+    instrument 600 talkBack -e tasks 100 -e page $page -e label "api$API:talkback page=$page"
+    adb logcat -d -s MAPREF:I | sed 's/.*MAPREF *: //' | grep -v '^---' | cut -c1-900
+    grep -E '^OK' /tmp/out.txt || { echo "RUN FAILED"; grep -m6 -E 'Error|Exception|shortMsg' /tmp/out.txt | cut -c1-400; }
+  done
 fi
 exit 0

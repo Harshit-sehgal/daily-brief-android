@@ -23,6 +23,8 @@ jobs:
         include:
           - {api-level: 36, set: a, target: google_apis}
           - {api-level: 36, set: b, target: google_apis}
+          - {api-level: 36, set: talkback, target: google_apis}
+          - {api-level: 33, set: talkback, target: google_apis}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-java@v5

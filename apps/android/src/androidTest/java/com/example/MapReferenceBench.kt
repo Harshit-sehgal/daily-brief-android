@@ -652,6 +652,66 @@ class MapReferenceBench {
     }
   }
 
+  // ---- The real TalkBack ---------------------------------------------------
+
+  /** Keeps other accessibility services running, which a test normally switches off. */
+  private val besideTalkBack by lazy {
+    instrumentation.getUiAutomation(android.app.UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+  }
+
+  private fun shellBeside(command: String): String =
+    android.os.ParcelFileDescriptor.AutoCloseInputStream(besideTalkBack.executeShellCommand(command))
+      .use { it.readBytes().decodeToString() }
+
+  private fun spokenNode(): String {
+    val node = besideTalkBack.rootInActiveWindow?.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
+      ?: return "(nothing)"
+    val box = android.graphics.Rect().also(node::getBoundsInScreen)
+    return (node.contentDescription ?: node.text ?: node.className).toString().replace('\n', ' ').take(48) + "@${box.left},${box.top}"
+  }
+
+  private fun find(node: android.view.accessibility.AccessibilityNodeInfo?, words: String): android.view.accessibility.AccessibilityNodeInfo? {
+    if (node == null) return null
+    if ((node.contentDescription ?: node.text)?.toString()?.startsWith(words) == true) return node
+    for (i in 0 until node.childCount) find(node.getChild(i), words)?.let { return it }
+    return null
+  }
+
+  /** Swipes a finger on the glass itself, below the point where TalkBack listens. */
+  private fun gesture(name: String) = shellBeside("sh /data/local/tmp/$name.sh")
+
+  @Test
+  fun talkBack() {
+    seed()
+    besideTalkBack
+    Thread.sleep(4_000)
+    say("TALKBACK|$config|enabled=" + shellBeside("settings get secure enabled_accessibility_services").trim() +
+      "|exploring=" + context.getSystemService(AccessibilityManager::class.java).isTouchExplorationEnabled)
+    open()
+    for (main in listOf(true, false)) {
+      val name = if (main) "main" else "lazy"
+      fresh(main)
+      Thread.sleep(1_500)
+      val first = find(besideTalkBack.rootInActiveWindow, title(1))
+      val got = first?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+      Thread.sleep(1_200)
+      val heard = mutableListOf(spokenNode())
+      repeat(36) {
+        gesture("right")
+        Thread.sleep(1_100)
+        heard += spokenNode()
+      }
+      say("TALKBACK|$config|$name|start found=${first != null} focused=$got")
+      heard.chunked(9).forEach { say("  next|$name|" + it.joinToString(" > ")) }
+      val back = List(6) { gesture("left"); Thread.sleep(1_100); spokenNode() }
+      say("  back|$name|" + back.joinToString(" > "))
+      gesture("doubletap")
+      Thread.sleep(2_500)
+      say("  double tap|$name|opened ${sheets.filter(::exists)}|move=${exists("gantt_move_mode")}")
+      closeEverything()
+    }
+  }
+
   // ---- Screen reader order ------------------------------------------------
 
   private fun reader() {
