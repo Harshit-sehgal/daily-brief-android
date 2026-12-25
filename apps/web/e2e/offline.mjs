@@ -144,6 +144,8 @@ try {
     const first = await inside.newPage();
     await first.goto(site + "/");
     await first.evaluate(() => localStorage.setItem("dailybrief.workspaceId", "w1"));
+    // A page that is still loading when the worker starts is not its page until the next visit.
+    await first.evaluate(() => navigator.serviceWorker.ready.then(() => {}));
     await first.reload();
     await first.getByText("Renew the domain").waitFor();
     await first.waitForFunction(() => navigator.serviceWorker.controller !== null);
