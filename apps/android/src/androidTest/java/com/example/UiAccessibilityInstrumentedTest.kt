@@ -41,7 +41,7 @@ import com.example.ui.screens.PortfolioDialog
 import com.example.ui.screens.PlanScenarioDialog
 import com.example.ui.screens.BaselinesDialog
 import com.example.ui.screens.BaselineComparisonDialog
-import com.example.data.model.PlanBaseline
+import com.example.data.database.PlanBaselineSummary
 import com.example.core.TaskVariance
 import com.example.core.PortfolioRow
 import com.example.core.PortfolioRollupResult
@@ -301,14 +301,11 @@ class UiAccessibilityInstrumentedTest {
   fun theAnalysisDialogsSurviveTheLargestFontScale() {
     val captured = ScheduleAnalysis.startOfDay(System.currentTimeMillis())
     val baseline =
-      PlanBaseline(
+      PlanBaselineSummary(
         id = "b1",
         boardId = "board",
         name = "Start of the week",
-        nameKey = "start of the week",
         capturedAt = captured,
-        itemsJson = "{}",
-        blocksJson = "{}",
       )
     composeRule.setContent {
       DailyBriefTheme {

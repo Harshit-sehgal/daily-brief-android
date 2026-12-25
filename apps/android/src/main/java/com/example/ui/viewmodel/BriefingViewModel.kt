@@ -22,7 +22,6 @@ import com.example.core.PlanHealthResult
 import com.example.core.CriticalPathEngine
 import com.example.core.CriticalPathResult
 import com.example.core.WorkingInterval
-import com.example.data.model.PlanBaseline
 import com.example.core.PortfolioRollupResult
 import com.example.core.PortfolioRollup
 import com.example.core.PortfolioTimeline
@@ -46,6 +45,7 @@ import com.example.export.PrintPlan
 import com.example.widget.TodayWidgetProvider
 import com.example.core.WorkingCalendarSpec
 import com.example.data.api.WriteBack
+import com.example.data.database.PlanBaselineSummary
 import com.example.data.database.PlanItemWithBlocks
 import com.example.data.model.BriefingEvent
 import com.example.data.model.EventSource
@@ -784,7 +784,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   val autoPlan: StateFlow<AutoPlanResult?> = _autoPlan.asStateFlow()
 
   /** Baselines for the active board, newest first. */
-  val planBaselines: StateFlow<List<PlanBaseline>> =
+  val planBaselines: StateFlow<List<PlanBaselineSummary>> =
     activePlanBoardId
       .flatMapLatest { boardId ->
         if (boardId == null) flowOf(emptyList()) else planRepository.observeBaselines(boardId)
