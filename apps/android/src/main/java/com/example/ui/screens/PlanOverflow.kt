@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -39,6 +40,7 @@ import com.example.ui.components.RowIconButton
 import com.example.ui.theme.MinimumTouchTarget
 import com.example.ui.theme.Space
 import com.example.ui.theme.UiDensity
+import com.example.ui.viewmodel.BriefingViewModel
 
 /**
  * One menu for everything the Plan can do that is not the work itself.
@@ -225,14 +227,21 @@ internal fun PlanViewOptionsDialog(
         }
 
         OptionHeading("Search")
+        // The box owns its text while the sheet is open. Showing only what has been to the database
+        // and back loses every letter typed in the meantime.
+        var typedQuery by rememberSaveable { mutableStateOf(query) }
+        val onType: (String) -> Unit = { typed ->
+          typedQuery = typed.take(BriefingViewModel.OUTLINE_QUERY_MAX_LENGTH)
+          onQueryChange(typedQuery)
+        }
         OutlinedTextField(
-          value = query,
-          onValueChange = onQueryChange,
+          value = typedQuery,
+          onValueChange = onType,
           label = { Text("Filter by title or note") },
           singleLine = true,
           trailingIcon = {
-            if (query.isNotEmpty()) {
-              IconButton(onClick = { onQueryChange("") }) {
+            if (typedQuery.isNotEmpty()) {
+              IconButton(onClick = { onType("") }) {
                 Icon(Icons.Default.Close, contentDescription = "Clear search")
               }
             }

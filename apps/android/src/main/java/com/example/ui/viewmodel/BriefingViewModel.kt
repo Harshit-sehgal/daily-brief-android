@@ -682,11 +682,16 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       .map { OutlineGrouping.byKey(it?.value) }
       .stateIn(viewModelScope, SharingStarted.Eagerly, OutlineGrouping.SECTION)
 
-  val outlineQuery: StateFlow<String> =
-    repository
-      .settingFlow(SettingKeys.PLAN_OUTLINE_QUERY)
-      .map { it?.value.orEmpty() }
-      .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+  private val typedOutlineQuery =
+    TypedSetting(
+      scope = viewModelScope,
+      stored = repository.settingFlow(SettingKeys.PLAN_OUTLINE_QUERY).map { it?.value.orEmpty() },
+    ) { query ->
+      repository.writeSetting(SettingKeys.PLAN_OUTLINE_QUERY, query)
+      clearActiveSavedView()
+    }
+
+  val outlineQuery: StateFlow<String> = typedOutlineQuery.value
 
   /** Empty means every lane; a preset is a filter, never a deletion. */
   val visibleBoardColumnIds: StateFlow<Set<String>> =
@@ -703,11 +708,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   }
 
   fun setOutlineQuery(query: String) {
-    viewModelScope.launch {
-      // The saved-view codec caps filter values at 256 characters; keep the live query inside it.
-      repository.writeSetting(SettingKeys.PLAN_OUTLINE_QUERY, query.take(256))
-      clearActiveSavedView()
-    }
+    // The saved-view codec caps filter values at 256 characters; keep the live query inside it.
+    typedOutlineQuery.type(query.take(OUTLINE_QUERY_MAX_LENGTH))
   }
 
   fun toggleBoardColumnVisible(columnId: String) {
@@ -1482,6 +1484,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   /** Returns the Plan surface to its own defaults and stops following the named view. */
   fun resetPlanView() {
+    typedOutlineQuery.discard()
     viewModelScope.launch {
       repository.writeSetting(SettingKeys.PLAN_OUTLINE_SORT, OutlineSort.MANUAL.key)
       repository.writeSetting(SettingKeys.PLAN_OUTLINE_HIDE_COMPLETED, false.toString())
@@ -1518,6 +1521,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     viewModelScope.launch {
       try {
+        // Storing the query lets go of the active view, so it must not happen after activation.
+        typedOutlineQuery.flush()
         val saved =
           planRepository.saveSavedView(
             boardId = boardId,
@@ -1525,6 +1530,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             state = currentPlanViewState(),
           )
         planRepository.activateSavedView(saved.view.id, boardId)
+        typedOutlineQuery.discard()
         message("Saved view \"${saved.view.name}\"")
         onComplete(true)
       } catch (e: CancellationException) {
@@ -1554,6 +1560,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           if (pinnedViewAppliedFor == boardId) return@collect
           val pinned = views.firstOrNull { it.view.pinned } ?: return@collect
           pinnedViewAppliedFor = boardId
+          typedOutlineQuery.discard()
           runCatching { planRepository.activateSavedView(pinned.view.id, boardId) }
         }
     }
@@ -1561,6 +1568,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   fun applySavedPlanView(saved: SavedPlanView) {
     val boardId = activePlanBoardId.value ?: return
+    typedOutlineQuery.discard()
     viewModelScope.launch {
       try {
         planRepository.activateSavedView(saved.view.id, boardId)
@@ -3383,6 +3391,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
   }
 
   companion object {
+    const val OUTLINE_QUERY_MAX_LENGTH = 256
     private const val STOP_TIMEOUT = 5_000L
     private const val DAY_TICK_MS = 60_000L
     private const val AUTO_SYNC_INTERVAL_MS = 30 * 60 * 1000L
