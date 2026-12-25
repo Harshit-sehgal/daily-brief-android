@@ -1257,10 +1257,15 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       message("Choose a plan board before exporting it")
       return
     }
+    // Read here, with the board: once work moves off this thread, another plan may be opened.
+    val relations = planGanttItems.value
     viewModelScope.launch {
       try {
-        val pages = currentPlanPages(board)
-        onReady(PdfPlanExporter.render(pages))
+        val bytes =
+          withContext(Dispatchers.Default) {
+            PdfPlanExporter.render(currentPlanPages(board, relations))
+          }
+        onReady(bytes)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1279,10 +1284,15 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       message("Choose a plan board before exporting it")
       return
     }
+    // Read here, with the board: once work moves off this thread, another plan may be opened.
+    val relations = planGanttItems.value
     viewModelScope.launch {
       try {
-        val pages = currentPlanPages(board)
-        onReady(ImagePlanExporter.render(pages))
+        val bytes =
+          withContext(Dispatchers.Default) {
+            ImagePlanExporter.render(currentPlanPages(board, relations))
+          }
+        onReady(bytes)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1312,8 +1322,10 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
   }
 
-  private fun currentPlanPages(board: PlanBoard): List<PdfPage> {
-    val relations = planGanttItems.value
+  private fun currentPlanPages(
+    board: PlanBoard,
+    relations: List<PlanItemWithBlocks> = planGanttItems.value,
+  ): List<PdfPage> {
     val items = relations.map { it.item }.filter { it.archivedAt == null }.sortedBy { it.rank }
     val blocksByItem = relations.flatMap { it.blocks }.groupBy(PlanBlock::planItemId)
     val rows =
