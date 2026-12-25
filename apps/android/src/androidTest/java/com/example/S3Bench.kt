@@ -126,6 +126,9 @@ class S3Bench {
       "editors" -> editors()
       "settings" -> settings()
       "rotate" -> rotate()
+      "typing" -> typing()
+      "scrolls" -> scrolls()
+      "busy" -> whileSyncing()
       else -> error("no such cell")
     }
     inst.runOnMainSync { Looper.getMainLooper().setMessageLogging(null) }
@@ -255,6 +258,94 @@ class S3Bench {
   }
 
   private var k = 0
+
+  /** Real key presses into the Outline filter, at the pace of a slow, a normal and a fast typist. */
+  private fun typing() {
+    act { click("plan_overflow") }
+    act { click("plan_menu_view_options") }
+    val text = "quarterly review"
+    for (load in listOf("idle", "sync")) for (gap in listOf(250L, 120L, 60L)) {
+      var intact = 0
+      val got = mutableListOf<String>()
+      repeat(10) {
+        // The tag's own request focus, then an empty field, both through the field itself.
+        act { type("outline_query", "") }
+        act { nodes("outline_query").flatMap(::all).firstNotNullOfOrNull { n -> n.config.getOrNull(SemanticsActions.RequestFocus)?.action } }
+        pause()
+        val writer = if (load == "sync") rewriteWindow() else null
+        for (c in text) {
+          val t = SystemClock.uptimeMillis()
+          inst.sendStringSync(c.toString())
+          val left = gap - (SystemClock.uptimeMillis() - t)
+          if (left > 0) SystemClock.sleep(left)
+        }
+        writer?.join()
+        SystemClock.sleep(700)
+        val shown =
+          onMain { nodes("outline_query").flatMap(::all).firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text } }
+        if (shown == text) intact++ else got += "'$shown'"
+      }
+      out("R typed_${load}_${gap}ms intact=$intact/10 got=${got.take(4)}")
+    }
+  }
+
+  /** What a sync commits: every calendar row in its window read, deleted and written again. */
+  private fun rewriteWindow(): Thread {
+    val sources = listOf(EventSource.GOOGLE)
+    val from = ScheduleAnalysis.startOfDayOffset(today, -7)
+    val to = ScheduleAnalysis.startOfDayOffset(today, 30)
+    return Thread {
+        runBlocking {
+          val t = System.nanoTime()
+          var rows = 0
+          db.withTransaction {
+            val old = db.eventDao().getEventsBySourcesInRange(sources, from, to)
+            rows = old.size
+            db.eventDao().clearEventsBySourcesInRange(sources, from, to)
+            db.eventDao().insertEvents(old)
+          }
+          if (k++ < 6) out("sync_commit rows=$rows ms=${(System.nanoTime() - t) / 1_000_000}")
+        }
+      }
+      .also { it.start() }
+  }
+
+  private fun scrolls() {
+    act { vm.setPlanView("Outline") }
+    scroll("scroll_outline")
+    act { vm.setPlanView("Board") }
+    scroll("scroll_board")
+    drag("drag_card", "plan_board_item", dx = 200f, dy = 200f)
+    dismiss("board_batch_move_cancel")
+    act { click("tab_Home") }
+    set(SettingKeys.HOME_CARDS, SettingKeys.encodeList(listOf("focus", "progress", "actions", "upnext", "attention", "health", "board")))
+    pause()
+    scroll("scroll_home")
+    act { click("tab_Calendar") }
+    act { vm.setCalendarView("Agenda") }
+    scroll("scroll_agenda")
+  }
+
+  /** How long a view switch takes to show while a sync is committing, against an idle one. */
+  private fun whileSyncing() {
+    for (load in listOf("idle", "sync")) {
+      val waits =
+        List(10) {
+          act { vm.setCalendarView("Agenda") }
+          val writer = if (load == "sync") rewriteWindow() else null
+          if (writer != null) SystemClock.sleep(5)
+          val t = System.nanoTime()
+          inst.runOnMainSync { vm.setCalendarView("Timeline") }
+          while (vm.calendarView.value != "Timeline") SystemClock.sleep(1)
+          val waited = (System.nanoTime() - t) / 1e6
+          writer?.join()
+          pause()
+          waited
+        }
+          .sorted()
+      out("R switch_wait_$load longest=%.0f[%.0f..%.0f]".format(Locale.US, waits[5], waits.first(), waits.last()))
+    }
+  }
 
   private fun rotate() {
     for (tab in listOf("tab_Home", "tab_Calendar", "tab_Plan")) {
@@ -419,6 +510,7 @@ class S3Bench {
   private fun profiled(name: String, block: () -> Unit) {
     val main = Looper.getMainLooper().thread
     val hits = HashMap<String, Int>()
+    val leaves = HashMap<String, Int>()
     var total = 0
     var on = true
     val sampler = Thread {
@@ -426,7 +518,21 @@ class S3Bench {
         SystemClock.sleep(2)
         if (tape.running()) {
           total++
-          main.stackTrace
+          val stack = main.stackTrace
+          val names = stack.map { it.className.substringAfterLast('.') + "." + it.methodName }
+          val phase =
+            when {
+              names.any { "nSyncAndDrawFrame" in it || "nDrawRenderNode" in it } -> "gpuWait"
+              names.any { "Recomposer" in it && "ecompose" in it || "ComposerImpl.recompose" in it } -> "compose"
+              names.any { "measureAndLayout" in it } -> "layout"
+              names.any { "updateRootDisplayList" in it || "updateDisplayList" in it } -> "draw"
+              names.any { "InputMethod" in it || "InputConnection" in it } -> "ime"
+              names.any { "dispatchTouchEvent" in it || "dispatchKeyEvent" in it } -> "input"
+              else -> "other"
+            }
+          leaves[phase] = (leaves[phase] ?: 0) + 1
+          names.firstOrNull()?.let { leaves["@$it"] = (leaves["@$it"] ?: 0) + 1 }
+          stack
             .filter { it.className.startsWith("com.example") && !it.className.contains("S3Bench") }
             .map { it.className.substringAfterLast('.').substringBefore("Kt$") + "." + it.methodName.substringBefore("$") }
             .toSet()
@@ -439,6 +545,7 @@ class S3Bench {
     on = false
     sampler.join()
     if (total < 5) return
+    out("L $name samples=$total " + leaves.entries.sortedByDescending { it.value }.take(14).joinToString { "${it.key}=${it.value * 100 / total}%" })
     val top = hits.entries.sortedByDescending { it.value }.filterNot { it.key.contains("DailyBriefApp") || it.key.contains("MainActivity") || it.key.contains("Theme") }
     out("P $name samples=$total " + top.take(12).joinToString { "${it.key}=${it.value * 100 / total}%" })
   }
@@ -446,7 +553,7 @@ class S3Bench {
   private fun scroll(name: String) {
     val m = ctx.resources.displayMetrics
     val x = m.widthPixels * 0.6f
-    val bottom = m.heightPixels * 0.75f
+    val bottom = m.heightPixels * 0.62f
     val travel = m.heightPixels * 0.35f
     val frames = mutableListOf<Double>()
     val longest = mutableListOf<Double>()

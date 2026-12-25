@@ -28,14 +28,14 @@ cell() { # variant cell tasks busyDay perDay
     adb shell am force-stop "$pkg"
   fi
 }
-cells="home agenda timeline week outline board palette editors settings rotate"
+cells="typing busy scrolls board palette editors timeline"
 for variant in $(ls "$apks" | sort); do
   install "$variant"
   case $set_ in
   normal) for c in $cells; do cell "$variant" $c 100 15 15; done ;;
   large)
     for c in $cells; do cell "$variant" $c 1000 60 14; done
-    for c in outline board palette; do cell "$variant" $c 3000 60 14; done
+    for c in typing scrolls; do cell "$variant" $c 3000 60 14; done
     ;;
   esac
 done
