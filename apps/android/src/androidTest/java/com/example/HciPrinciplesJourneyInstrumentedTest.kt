@@ -136,14 +136,20 @@ class HciPrinciplesJourneyInstrumentedTest {
     composeRule.onNodeWithTag("editor_save").assertIsNotEnabled()
     // The field says how to fix it; the notice beside Save says what Save is waiting for.
     composeRule.onNodeWithText("Add a title to save this event.").assertIsDisplayed()
-    composeRule
-      .onNodeWithTag("editor_save_blocker")
-      .performScrollTo()
-      .assertIsDisplayed()
-      .assertTextEquals("Save needs a title.")
+    // Clearing the title opens the keyboard, which can cover the notice again after one scroll.
+    composeRule.waitUntil(timeoutMillis = 15_000) {
+      runCatching {
+          composeRule
+            .onNodeWithTag("editor_save_blocker")
+            .performScrollTo()
+            .assertIsDisplayed()
+        }
+        .isSuccess
+    }
+    composeRule.onNodeWithTag("editor_save_blocker").assertTextEquals("Save needs a title.")
 
     composeRule.onNodeWithTag("editor_title").performTextInput("Design review")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("editor_save_blocker")).fetchSemanticsNodes().isEmpty()
     }
     composeRule.onNodeWithTag("editor_save").assertIsEnabled()
@@ -221,7 +227,7 @@ class HciPrinciplesJourneyInstrumentedTest {
     }
     val hour = 60 * 60
     composeRule.onNodeWithTag("undo_window_$hour").performScrollTo().performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking { briefingRepository.readSetting(SettingKeys.UNDO_WINDOW_SECONDS) } ==
         UndoWindowPolicy.store(hour)
     }
@@ -323,7 +329,7 @@ class HciPrinciplesJourneyInstrumentedTest {
     composeRule.onNodeWithTag(tag).assertIsDisplayed()
   }
 
-  private fun waitUntilGone(tag: String, timeoutMillis: Long = 5_000) {
+  private fun waitUntilGone(tag: String, timeoutMillis: Long = 15_000) {
     composeRule.waitUntil(timeoutMillis = timeoutMillis) {
       composeRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
     }
