@@ -197,7 +197,7 @@ class PlanApplyProposalsInstrumentedTest {
       repository.applyPlanProposals(listOf(proposal("split", 15), proposal("split", 11)), "plan")
 
     assertEquals(listOf(hour(11) to 5, hour(15) to 6), applied.value.map { it.startAt to it.position })
-    val history = database.planDao().observePlanMutations("plan", 10).first().single()
+    val history = repository.observeMutationHistory("plan", 10).first().single()
     assertEquals(applied.mutationId, history.id)
     assertEquals(PlanUndoStatus.UNDONE, repository.undoLatest("plan").status)
     assertEquals(listOf("existing"), database.planDao().getBlocksForBoard("plan").map { it.id })
