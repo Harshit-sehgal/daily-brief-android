@@ -78,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -110,6 +111,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -1333,6 +1335,7 @@ private fun GanttTable(
           key = { index, row -> row.listKey(index) },
           contentType = { _, row -> row::class },
         ) { _, row ->
+          KeepComposedWhile(row.holdsBlock(selectedMoveBlockId))
           Row(modifier = Modifier.fillMaxWidth()) {
             GanttLabelRow(
               row = row,
@@ -1388,6 +1391,27 @@ private fun GanttDisplayRow.listKey(index: Int): String =
     is GanttDisplayRow.FixedCommitment -> "event:${item.event.id}"
     is GanttDisplayRow.PlanTask -> "task:${layout.item.id}"
   }
+
+private fun GanttDisplayRow.holdsBlock(blockId: String?): Boolean =
+  blockId != null &&
+    this is GanttDisplayRow.PlanTask &&
+    layout.segments.any { it.block.id == blockId }
+
+/**
+ * Keeps this row alive while its block is being moved, wherever the list is scrolled to.
+ *
+ * Picking a block up opens the panel, and the panel takes its height from the list. A bar near the
+ * bottom is then outside the window, and a lazy list would dispose of it together with the drag the
+ * finger is still making.
+ */
+@Composable
+private fun KeepComposedWhile(needed: Boolean) {
+  val container = LocalPinnableContainer.current
+  DisposableEffect(container, needed) {
+    val pin = if (needed) container?.pin() else null
+    onDispose { pin?.release() }
+  }
+}
 
 /**
  * Two fingers zoom; one finger is left alone for the scrolls underneath.
