@@ -44,7 +44,8 @@ fun main() {
 }
 
 fun Application.module(config: Config) {
-  install(ContentNegotiation) { json(com.example.contract.PlannerApi.json) }
+  install(ContentNegotiation) { json(HttpJson) }
+  installResponseCompression()
   install(CallLogging) { logger = LoggerFactory.getLogger("server") }
   // The web client is a browser: it calls the API cross-origin (localhost:3000 → :8090).
   install(CORS) {
