@@ -20,7 +20,7 @@ instrument() { # timeout method args...
 }
 booted() { adb wait-for-device; for i in $(seq 1 120); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && [ "$(adb shell getprop init.svc.bootanim 2>/dev/null | tr -d '\r')" = stopped ] && break; sleep 2; done; adb root >/dev/null 2>&1; sleep 3; adb wait-for-device; adb shell input keyevent 82; }
 launch() { adb shell am start -W -n $PKG/com.example.MainActivity > /dev/null; }
-settime() { adb shell "date @$1 >/dev/null 2>&1 || date -s @$1 >/dev/null 2>&1 || date \$(date -d @$1 +%m%d%H%M%Y.%S)" >/dev/null 2>&1; adb shell am broadcast -a android.intent.action.TIME_SET >/dev/null 2>&1; }
+settime() { adb shell "date @$1 >/dev/null 2>&1 || date -s @$1 >/dev/null 2>&1 || date \$(date -d @$1 +%m%d%H%M%Y.%S)" >/dev/null 2>&1; }
 zone() { if [ "$API" -ge 34 ]; then adb shell cmd alarm set-timezone "$1" >/dev/null 2>&1; else adb shell service call alarm 3 s16 "$1" >/dev/null 2>&1; fi; }
 if [ "$SET" = random ]; then
   n=0; S0=$SECONDS
