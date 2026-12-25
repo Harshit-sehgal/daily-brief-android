@@ -9,10 +9,12 @@ import android.util.Log
 import androidx.core.content.edit
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -80,39 +82,59 @@ class SecretStore(context: Context) {
   }
 
   /**
-   * Encrypts an arbitrary document (the backup) with the same Keystore key as the credential
-   * store, bound to a different purpose so one ciphertext can never decrypt as the other.
+   * Encrypts an arbitrary document (the backup), bound to a different purpose than the credentials
+   * so one ciphertext can never decrypt as the other.
+   *
+   * Android 7's Keystore silently loses part of a large input: a plan of 250 tasks came out as a
+   * file nothing could read back. So the Keystore key only encrypts a fresh 32-byte key, and that
+   * key encrypts the document with the platform's ordinary cipher, which has no such limit.
    */
-  fun encryptBackup(plaintext: String): String =
-    synchronized(lock) {
-      val cipher = Cipher.getInstance(TRANSFORMATION)
-      cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
-      cipher.updateAAD(BACKUP_AAD)
-      val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
-      val ciphertext =
-        Base64.encodeToString(
-          cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8)),
-          Base64.NO_WRAP,
-        )
-      "$iv:$ciphertext"
+  fun encryptBackup(plaintext: String): String {
+    val dataKey =
+      SecretKeySpec(ByteArray(DATA_KEY_BYTES).also { SecureRandom().nextBytes(it) }, "AES")
+    val wrappedKey = synchronized(lock) { seal(encryptionKey(), BACKUP_KEY_AAD, dataKey.encoded) }
+    val document = seal(dataKey, BACKUP_AAD, plaintext.toByteArray(StandardCharsets.UTF_8))
+    return "$WRAPPED_BACKUP_PREFIX$wrappedKey:$document"
+  }
+
+  /** Also reads the older form, in which the Keystore key encrypted the document itself. */
+  fun decryptBackup(encoded: String): String? =
+    try {
+      val plaintext =
+        if (encoded.startsWith(WRAPPED_BACKUP_PREFIX)) {
+          val parts = encoded.removePrefix(WRAPPED_BACKUP_PREFIX).split(':')
+          require(parts.size == 4)
+          val dataKey =
+            synchronized(lock) { open(encryptionKey(), BACKUP_KEY_AAD, parts[0], parts[1]) }
+          require(dataKey.size == DATA_KEY_BYTES)
+          open(SecretKeySpec(dataKey, "AES"), BACKUP_AAD, parts[2], parts[3])
+        } else {
+          val parts = encoded.split(':')
+          require(parts.size == 2)
+          synchronized(lock) { open(encryptionKey(), BACKUP_AAD, parts[0], parts[1]) }
+        }
+      String(plaintext, StandardCharsets.UTF_8)
+    } catch (e: Exception) {
+      Log.e(TAG, "Could not decrypt backup", e)
+      null
     }
 
-  fun decryptBackup(encoded: String): String? =
-    synchronized(lock) {
-      try {
-        val separator = encoded.indexOf(':')
-        require(separator > 0 && separator < encoded.lastIndex)
-        val iv = Base64.decode(encoded.substring(0, separator), Base64.NO_WRAP)
-        val ciphertext = Base64.decode(encoded.substring(separator + 1), Base64.NO_WRAP)
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(TAG_BITS, iv))
-        cipher.updateAAD(BACKUP_AAD)
-        String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
-      } catch (e: Exception) {
-        Log.e(TAG, "Could not decrypt backup", e)
-        null
-      }
-    }
+  /** `iv:ciphertext`, both Base64. */
+  private fun seal(key: SecretKey, aad: ByteArray, plaintext: ByteArray): String {
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    cipher.init(Cipher.ENCRYPT_MODE, key)
+    cipher.updateAAD(aad)
+    val iv = Base64.encodeToString(cipher.iv, Base64.NO_WRAP)
+    return "$iv:${Base64.encodeToString(cipher.doFinal(plaintext), Base64.NO_WRAP)}"
+  }
+
+  private fun open(key: SecretKey, aad: ByteArray, iv: String, ciphertext: String): ByteArray {
+    val cipher = Cipher.getInstance(TRANSFORMATION)
+    val parameters = GCMParameterSpec(TAG_BITS, Base64.decode(iv, Base64.NO_WRAP))
+    cipher.init(Cipher.DECRYPT_MODE, key, parameters)
+    cipher.updateAAD(aad)
+    return cipher.doFinal(Base64.decode(ciphertext, Base64.NO_WRAP))
+  }
 
   fun flow(key: String): Flow<String?> =
     callbackFlow {
@@ -157,6 +179,10 @@ class SecretStore(context: Context) {
     const val TRANSFORMATION = "AES/GCM/NoPadding"
     const val TAG_BITS = 128
     val KEY_LOCK = Any()
+    const val DATA_KEY_BYTES = 32
+    // An older backup cannot start like this: its first part is always a 16-character IV.
+    const val WRAPPED_BACKUP_PREFIX = "v2:"
+    val BACKUP_KEY_AAD = "daily-brief.backup-key.v2".toByteArray(StandardCharsets.UTF_8)
     val BACKUP_AAD = "daily-brief.backup.v1".toByteArray(StandardCharsets.UTF_8)
   }
 }
