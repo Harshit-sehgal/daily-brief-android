@@ -38,6 +38,7 @@ import com.example.ui.viewmodel.BriefingViewModel
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    com.example.perf.MapBench.readDeviceSetting(this)
     enableEdgeToEdge()
     BriefingAndReminderReceiver.createNotificationChannels(this)
     registerLaunchShortcuts(this)

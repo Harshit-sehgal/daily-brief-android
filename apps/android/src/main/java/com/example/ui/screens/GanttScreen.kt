@@ -239,7 +239,7 @@ private val NullableGanttBlockDraftSaver =
   )
 
 @Composable
-fun GanttScreen(
+fun LazyGanttScreen(
   viewModel: BriefingViewModel,
   formatter: TimeFormatter,
   contentPadding: PaddingValues,
