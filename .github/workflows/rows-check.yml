@@ -47,3 +47,9 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash scripts/rows-check.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: rows-${{ matrix.variant }}-${{ matrix.api-level }}
+          if-no-files-found: ignore
+          path: rows-out/

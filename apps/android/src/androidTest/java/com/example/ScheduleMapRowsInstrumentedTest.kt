@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import androidx.compose.ui.geometry.Offset
@@ -161,6 +162,9 @@ class ScheduleMapRowsInstrumentedTest {
   @Test
   fun rotatingKeepsThePlaceInThePlanAndTheMoveInProgress() {
     seed()
+    // A phone short enough to stay one pane on its side. A longer one gains the ledger beside the
+    // map, and the Plan does not carry an open move into that layout.
+    setWindow(widthDp = 360, heightDp = 640)
     openMap()
     composeRule.onNodeWithTag("gantt_rows").performScrollToIndex(PLACE)
     composeRule.waitForIdle()
@@ -215,6 +219,11 @@ class ScheduleMapRowsInstrumentedTest {
     openMap()
     val root = composeRule.onNode(isRoot()).fetchSemanticsNode()
     val rootForTest = root.root as ViewRootForTest
+    // Asking for this connects it, which is what turns accessibility on for the whole device.
+    // Older versions throw when a view announces a scroll without it.
+    instrumentation.uiAutomation
+    val manager = context.getSystemService(AccessibilityManager::class.java)
+    composeRule.waitUntil(timeoutMillis = 10_000) { manager.isEnabled }
     composeRule.runOnIdle { rootForTest.forceAccessibilityForTesting(true) }
     composeRule.waitForIdle()
     val provider = rootForTest.view.accessibilityNodeProvider
@@ -385,6 +394,9 @@ class ScheduleMapRowsInstrumentedTest {
       val plain = column.groupingBy { it }.eachCount().maxBy { it.value }.key
       marked = column.indices.filter { difference(column[it], plain) > 40 }.map { it + 2 }
       if (marked.isNotEmpty() && marked.all { abs(it - expected) <= 2 }) return
+    }
+    java.io.File(context.getExternalFilesDir(null), "fail_${rightToLeft}_$number.png").outputStream().use {
+      screenshot().compress(Bitmap.CompressFormat.PNG, 100, it)
     }
     throw AssertionError("row $number: link expected at $expected px, drawn at $marked")
   }

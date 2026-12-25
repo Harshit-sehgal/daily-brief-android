@@ -3,6 +3,7 @@ name: Perf lab
 on:
   push:
     branches: [claude/project-thread-c9t4ig-lazymap-bench]
+    paths: [apps/android/src/main/java/com/example/ui/screens/GanttScreen.kt]
 
 permissions:
   contents: read
