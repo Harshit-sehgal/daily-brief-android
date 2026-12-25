@@ -34,6 +34,7 @@ import com.example.server.billing.TierLimits
 import com.example.server.billing.WebhookEvent
 import com.example.server.db.Db
 import com.example.server.db.Db.execute
+import com.example.server.db.Db.executeBatch
 import com.example.server.db.Db.newId
 import com.example.server.db.Db.query
 import com.example.server.db.Db.queryOne
@@ -302,25 +303,17 @@ fun Application.routes(config: Config) {
           } ?: FixtureWorld.projectId(session.workspaceId)
         }
 
-        fun planningProjectId(session: Session, boardId: String): String? {
-          if (boardId == "b1") return FixtureWorld.projectId(session.workspaceId)
-          return Db.dataSource.connection.use { conn ->
-            conn.queryOne(
-              "SELECT id FROM projects WHERE workspace_id = ? AND id = ? AND archived_at IS NULL",
-              listOf(session.workspaceId, boardId),
-            ) { it.getString(1) }
-          }
+        /** "b1" is the client's name for the home project; every other id passes through. */
+        fun withRealProjects(session: Session, items: List<TaskWire>): List<TaskWire> {
+          if (items.none { it.boardId == "b1" }) return items
+          val home = FixtureWorld.projectId(session.workspaceId)
+          return items.map { if (it.boardId == "b1") it.copy(boardId = home) else it }
         }
 
         fun planningItemError(session: Session, request: PlanningRequest): String? =
-          request.items.firstOrNull { item ->
-            Db.dataSource.connection.use { conn ->
-              conn.queryOne(
-                "SELECT 1 FROM tasks WHERE workspace_id = ? AND project_id = ? AND id = ? AND archived_at IS NULL",
-                listOf(session.workspaceId, item.boardId, item.id),
-              ) { it.getInt(1) } == null
-            }
-          }?.let { "task ${it.id} does not belong to project ${it.boardId} in this workspace" }
+          Db.dataSource.connection
+            .use { conn -> PlanStore.firstUnownedItem(conn, session.workspaceId, request.items) }
+            ?.let { "task ${it.id} does not belong to project ${it.boardId} in this workspace" }
 
         fun countRows(workspaceId: String, table: String): Int =
           Db.dataSource.connection.use { conn ->
@@ -583,12 +576,7 @@ fun Application.routes(config: Config) {
             call.respond(HttpStatusCode.UnprocessableEntity, mapOf("error" to refusal))
             return@post
           }
-          val canonicalRequest =
-            request.copy(
-              items = request.items.map { item ->
-                item.copy(boardId = planningProjectId(session, item.boardId) ?: item.boardId)
-              },
-            )
+          val canonicalRequest = request.copy(items = withRealProjects(session, request.items))
           val planningError = planningItemError(session, canonicalRequest)
           if (planningError != null) {
             call.respond(HttpStatusCode.UnprocessableEntity, mapOf("error" to planningError))
@@ -1500,6 +1488,24 @@ object PlanStore {
       }
     }
 
+  /**
+   * The first item that is not a live task of the project it names, in this workspace. One
+   * query for the whole request: asking per item cost two round trips a task, which is
+   * seconds for a large account whose database is not on the same machine.
+   */
+  fun firstUnownedItem(conn: java.sql.Connection, workspaceId: String, items: List<TaskWire>): TaskWire? {
+    if (items.isEmpty()) return null
+    // Matching on the (project_id, id) pair keeps this an index probe per item, not a scan.
+    val owned =
+      conn.query(
+        "SELECT t.project_id, t.id FROM unnest(?::text[], ?::text[]) AS asked (project_id, id) " +
+          "JOIN tasks t ON t.project_id = asked.project_id AND t.id = asked.id " +
+          "WHERE t.workspace_id = ? AND t.archived_at IS NULL",
+        listOf(items.map { it.boardId }, items.map { it.id }, workspaceId),
+      ) { it.getString(1) to it.getString(2) }.toHashSet()
+    return items.firstOrNull { (it.boardId to it.id) !in owned }
+  }
+
   fun markRun(workspaceId: String, runId: String, status: String) {
     Db.inTransaction { conn ->
       conn.execute("UPDATE plan_runs SET status = ? WHERE workspace_id = ? AND id = ?", listOf(status, workspaceId, runId))
@@ -1569,13 +1575,13 @@ class PlanCache {
         ),
       )
       val projectIdByTaskId = request.items.associate { it.id to it.boardId }
-      result.proposals.forEach { p ->
-        val projectId = projectIdByTaskId[p.itemId] ?: error("planner proposed unknown task ${p.itemId}")
-        conn.execute(
-          "INSERT INTO plan_proposals (id, plan_run_id, workspace_id, project_id, task_id, start_at, end_at, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)",
-          listOf(newId(), runId, workspaceId, projectId, p.itemId, p.startAt, p.endAt, p.reason, now),
-        )
-      }
+      conn.executeBatch(
+        "INSERT INTO plan_proposals (id, plan_run_id, workspace_id, project_id, task_id, start_at, end_at, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed', ?)",
+        result.proposals.map { p ->
+          val projectId = projectIdByTaskId[p.itemId] ?: error("planner proposed unknown task ${p.itemId}")
+          listOf(newId(), runId, workspaceId, projectId, p.itemId, p.startAt, p.endAt, p.reason, now)
+        },
+      )
     }
     return runId to result
   }
