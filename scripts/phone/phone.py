@@ -145,8 +145,10 @@ def crash_text():
     log = adb("logcat", "-d", "-v", "brief", raw=True).decode(errors="replace").splitlines()
     for i, l in enumerate(log):
         if "FATAL EXCEPTION: " in l:
-            for m in [m for m in log[i:i + 60] if "AndroidRuntime" in m][:22]:
+            for m in [m for m in log[i:i + 80] if "AndroidRuntime" in m][:22]:
                 say("   crash:", m[:200])
+            pid = re.search(r"\(\s*(\d+)\)", l).group(1)
+            for m in [m for m in log if f"Start proc {pid}:" in m]: say("   crash of:", m[:200])
 
 
 def preview():
@@ -366,7 +368,7 @@ def timing():
 
 sh("wm size 480x960; wm density 200; settings put global window_animation_scale 0; settings put global transition_animation_scale 0; svc power stayon true; input keyevent 82")
 say("android", sh("getprop ro.build.version.sdk").strip())
-for part in (preview, flows):
+for part in (flows,):
     try:
         part()
     except Exception as e:  # one part failing must not hide the other's numbers
