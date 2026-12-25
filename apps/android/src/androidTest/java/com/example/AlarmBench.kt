@@ -8,6 +8,7 @@ import com.example.data.model.BriefingEvent
 import com.example.data.model.EventSource
 import com.example.receiver.AlarmScheduler
 import com.example.receiver.OldAlarmScheduler
+import com.example.receiver.PrevAlarmScheduler
 import com.example.receiver.ReminderRequest
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -66,6 +67,11 @@ class AlarmBench {
       old(e, enabled = false)
       bench("remindersOff.before", n) { old(e, enabled = false) }
 
+      PrevAlarmScheduler.replaceEventReminders(ctx, e, e, 30, true, true)
+      bench("coldFull.firstVersionOfThisPr", n) {
+        PrevAlarmScheduler.replaceEventReminders(ctx, e, e, 30, true, true)
+      }
+
       new(e, rebuild = true)
       bench("oneEdit.after", n) { new(moved(e, it)) }
       new(e)
@@ -84,11 +90,32 @@ class AlarmBench {
       e.copy(startTime = s, endTime = s + 1_800_000L)
     }
 
-  @Test fun f_old() = runBlocking { old(fixed) }
+  private val repository = com.example.data.repository.BriefingRepository(ctx)
+  private val dao = com.example.data.database.AppDatabase.getDatabase(ctx).eventDao()
 
-  @Test fun f_new() = runBlocking { new(fixed) }
+  /** As the app does it: rows and settings on disk, read inside the pass. */
+  private suspend fun fromDatabase() =
+    AlarmScheduler.replaceEventReminders(ctx, rebuild = true) {
+      ReminderRequest(repository.eventsInRangeOnce(now, now + 14 * 86_400_000L), 30, enabled = true)
+    }
 
-  @Test fun f_clear() = runBlocking { new(fixed, enabled = false) }
+  @Test fun f_setup() = runBlocking {
+    repository.writeSetting(com.example.data.prefs.SettingKeys.REMINDERS_ENABLED, "true")
+    dao.insertEvents(fixed)
+    fromDatabase()
+  }
+
+  /** Stays alive a while, because Android 15 and later also send BOOT_COMPLETED on this launch. */
+  @Test fun f_open() = runBlocking {
+    fromDatabase()
+    kotlinx.coroutines.delay(4_000)
+  }
+
+  @Test fun f_clear() = runBlocking {
+    repository.writeSetting(com.example.data.prefs.SettingKeys.REMINDERS_ENABLED, "false")
+    fixed.forEach { dao.deleteEventById(it.id) }
+    new(fixed, enabled = false)
+  }
 
   @Test fun b_arm() = runBlocking { new(events(40)) }
 

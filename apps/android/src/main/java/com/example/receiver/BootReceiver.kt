@@ -23,6 +23,7 @@ class BootReceiver : BroadcastReceiver() {
       return
     }
 
+    Log.i("DBENCH", "RESULT|boot receiver got ${intent.action}")
     val pendingResult = goAsync()
     val appContext = context.applicationContext
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
