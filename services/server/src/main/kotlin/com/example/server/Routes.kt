@@ -1539,6 +1539,7 @@ class PlanCache {
   private val json = Json { encodeDefaults = true }
   private val map = mutableMapOf<String, PlanningResult>()
   private val rng = SecureRandom()
+  private val recent = RecentPlans(map)
 
   fun planAndStore(request: PlanningRequest, workspaceId: String, replaceExisting: Boolean = false): Pair<String, PlanningResult> {
     val itemIds = request.items.mapTo(mutableSetOf()) { it.id }
@@ -1552,7 +1553,7 @@ class PlanCache {
     val requestHash = sha256((if (replaceExisting) "replan:" else "plan:") + json.encodeToString(planningRequest))
     val dataVersion = dataVersion(workspaceId)
     val key = "$requestHash.$dataVersion"
-    val result = map.getOrPut(key) { Mapping.propose(Mapping.toEngine(planningRequest, System.currentTimeMillis()), planningRequest) }
+    val result = recent.getOrPut(key) { Mapping.propose(Mapping.toEngine(planningRequest, System.currentTimeMillis()), planningRequest) }
 
     val runId = newId()
     val now = System.currentTimeMillis()
