@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        engine: [webkit]
+        engine: [firefox, webkit, chromium]
     defaults:
       run:
         working-directory: apps/web
@@ -33,6 +33,6 @@ jobs:
           (node e2e/mock-api.mjs > /tmp/api.log 2>&1 &)
           (npx next start --port 3012 > /tmp/a.log 2>&1 &)
           for p in 3012; do for i in $(seq 1 60); do curl -sf http://localhost:$p/ >/dev/null && break; sleep 0.5; done; done
-      - name: Offline journey
+      - name: First visits
         if: always()
-        run: node e2e/offline.mjs
+        run: node e2e/claim.mjs
