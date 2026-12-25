@@ -1688,8 +1688,8 @@ internal fun AutoPlanDialog(
     onDismissRequest = onDismiss,
     title = { Text("Plan my week") },
     text = {
-      // A long backlog leaves almost every task "Not planned", one row each: build only the rows
-      // on screen.
+      // Lazy, because everything the planner could not place is listed: thousands of rows on a big
+      // plan. The width is fixed so the dialog does not resize as rows of other lengths scroll in.
       LazyColumn(
         verticalArrangement = Arrangement.spacedBy(Space.sm),
         modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).testTag("auto_plan"),
