@@ -2,6 +2,16 @@ package com.example.data.repository
 
 import com.example.data.model.BriefingEvent
 
+/** What one source's read means for the rows already stored. */
+data class Reconciliation(
+  /** Rows to write: the source's state with the user's own fields carried over. */
+  val refreshed: List<BriefingEvent>,
+  /** Rows edited while the read was under way, which it may not touch. */
+  val kept: List<BriefingEvent>,
+  /** Stored rows the source did not return. Only a complete read may remove them. */
+  val absent: List<BriefingEvent>,
+)
+
 /**
  * What a re-sync is allowed to overwrite.
  *
@@ -75,6 +85,36 @@ object SyncMergePolicy {
   ): BriefingEvent? =
     existingById[fresh.id]
       ?: providerIdOf(fresh)?.let { providerId -> existingByProviderId[providerId]?.singleOrNull() }
+
+  /**
+   * Settles a finished read against rows that may have been edited while it was under way.
+   *
+   * [incoming] describes the source as it was at some moment during the read. For a row in
+   * [editedIds] nobody can say whether that moment was before or after the edit, so the read has
+   * no authority over it: an edited row stays exactly as stored, and one that is no longer stored
+   * was deleted and must not come back. That is the outcome of the read finishing first and the
+   * edit following it. The next sync starts after the edit and settles the row normally.
+   *
+   * [sameEntry] says whether two stored ids can name the same provider entry, for platforms where
+   * one entry's id can change between reads.
+   */
+  fun reconcile(
+    incoming: List<BriefingEvent>,
+    existingEvents: List<BriefingEvent>,
+    editedIds: Set<String>,
+    sameEntry: (String, String) -> Boolean,
+    providerIdOf: (BriefingEvent) -> Long?,
+  ): Reconciliation {
+    val (kept, unedited) = existingEvents.partition { it.id in editedIds }
+    val fresh = incoming.filterNot { row -> editedIds.any { sameEntry(it, row.id) } }
+    val refreshed = merge(fresh, unedited, providerIdOf)
+    val refreshedIds = refreshed.mapTo(mutableSetOf()) { it.id }
+    return Reconciliation(
+      refreshed = refreshed,
+      kept = kept,
+      absent = unedited.filterNot { it.id in refreshedIds },
+    )
+  }
 
   /** Drops rows from other sources and collapses duplicate ids from one fetch. */
   fun scopedToSources(
