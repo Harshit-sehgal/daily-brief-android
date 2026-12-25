@@ -1218,8 +1218,9 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     viewModelScope.launch {
       try {
-        val pages = currentPlanPages(board)
-        onReady(PdfPlanExporter.render(pages))
+        val bytes =
+          withContext(Dispatchers.Default) { PdfPlanExporter.render(currentPlanPages(board)) }
+        onReady(bytes)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1240,8 +1241,9 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     viewModelScope.launch {
       try {
-        val pages = currentPlanPages(board)
-        onReady(ImagePlanExporter.render(pages))
+        val bytes =
+          withContext(Dispatchers.Default) { ImagePlanExporter.render(currentPlanPages(board)) }
+        onReady(bytes)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
