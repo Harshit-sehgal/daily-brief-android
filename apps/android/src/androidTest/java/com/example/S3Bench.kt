@@ -127,6 +127,7 @@ class S3Bench {
       "settings" -> settings()
       "rotate" -> rotate()
       "typing" -> typing()
+      "fields" -> fields()
       "scrolls" -> scrolls()
       "busy" -> whileSyncing()
       else -> error("no such cell")
@@ -263,30 +264,52 @@ class S3Bench {
   private fun typing() {
     act { click("plan_overflow") }
     act { click("plan_menu_view_options") }
+    for (load in listOf("idle", "sync")) for (gap in listOf(250L, 120L, 60L)) typeInto("outline_query", load, gap, "outlineQuery")
+    // The sheet was closed right after the last key: what the list is filtered by must be the word.
+    back("outline_query")
+    pause()
+    // Controls: other boxes, typed by the same hand.
+    act { click("plan_item") }
+    for (gap in listOf(120L, 60L)) typeInto("task_title", "idle", gap, null)
+  }
+
+  private fun fields() {
+    act { click("open_settings") }
+    act { click("settings_category_connections") }
+    pause()
+    for (gap in listOf(120L, 60L)) typeInto("notion_db", "idle", gap, null)
+    act { click("settings_category_brief") }
+    pause()
+    for (gap in listOf(120L, 60L)) typeInto("key_name", "idle", gap, null)
+    act { click("settings_category_customize") }
+    pause()
+    for (gap in listOf(120L, 60L)) typeInto("profile_name", "idle", gap, null)
+  }
+
+  private fun typeInto(tag: String, load: String, gap: Long, stored: String?) {
     val text = "quarterly review"
-    for (load in listOf("idle", "sync")) for (gap in listOf(250L, 120L, 60L)) {
-      var intact = 0
-      val got = mutableListOf<String>()
-      repeat(10) {
-        // The tag's own request focus, then an empty field, both through the field itself.
-        act { type("outline_query", "") }
-        act { nodes("outline_query").flatMap(::all).firstNotNullOfOrNull { n -> n.config.getOrNull(SemanticsActions.RequestFocus)?.action } }
-        pause()
-        val writer = if (load == "sync") rewriteWindow() else null
-        for (c in text) {
-          val t = SystemClock.uptimeMillis()
-          inst.sendStringSync(c.toString())
-          val left = gap - (SystemClock.uptimeMillis() - t)
-          if (left > 0) SystemClock.sleep(left)
-        }
-        writer?.join()
-        SystemClock.sleep(700)
-        val shown =
-          onMain { nodes("outline_query").flatMap(::all).firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text } }
-        if (shown == text) intact++ else got += "'$shown'"
+    var intact = 0
+    var kept = 0
+    val got = mutableListOf<String>()
+    repeat(10) {
+      act { type(tag, "") }
+      act { nodes(tag).flatMap(::all).firstNotNullOfOrNull { n -> n.config.getOrNull(SemanticsActions.RequestFocus)?.action } }
+      pause()
+      val writer = if (load == "sync") rewriteWindow() else null
+      for (c in text) {
+        val t = SystemClock.uptimeMillis()
+        inst.sendStringSync(c.toString())
+        val left = gap - (SystemClock.uptimeMillis() - t)
+        if (left > 0) SystemClock.sleep(left)
       }
-      out("R typed_${load}_${gap}ms intact=$intact/10 got=${got.take(4)}")
+      writer?.join()
+      SystemClock.sleep(700)
+      val shown =
+        onMain { nodes(tag).flatMap(::all).firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text } }
+      if (shown == text) intact++ else got += "'$shown'"
+      if (stored != null && vm.outlineQuery.value == text) kept++
     }
+    out("R typed_${tag}_${load}_${gap}ms intact=$intact/10 " + (if (stored != null) "stored=$kept/10 " else "") + "got=${got.take(3)}")
   }
 
   /** What a sync commits: every calendar row in its window read, deleted and written again. */

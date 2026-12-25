@@ -26,6 +26,14 @@ jobs:
       - uses: android-actions/setup-android@v4
       - run: sdkmanager "build-tools;36.0.0" "platforms;android-36" "platforms;android-37.1"
       - run: ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: bash scripts/perf-package.sh final
+      - name: Put main's own source in place
+        run: |
+          git fetch --depth=1 origin e49e66d1850cb7bf269ba9116d21c4e37849c1f8
+          rm -rf apps/android/src/main
+          git checkout FETCH_HEAD -- apps/android/src/main
+          git diff --stat HEAD
+      - run: ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
       - run: bash scripts/perf-package.sh base
       - uses: actions/upload-artifact@v6
         with:

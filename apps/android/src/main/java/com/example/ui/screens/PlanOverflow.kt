@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -39,6 +40,7 @@ import com.example.ui.components.RowIconButton
 import com.example.ui.theme.MinimumTouchTarget
 import com.example.ui.theme.Space
 import com.example.ui.theme.UiDensity
+import com.example.ui.viewmodel.BriefingViewModel
 
 /**
  * One menu for everything the Plan can do that is not the work itself.
@@ -180,6 +182,15 @@ internal fun PlanViewOptionsDialog(
   onDismiss: () -> Unit,
 ) {
   if (!visible) return
+  // The box owns its text while the sheet is open. Bound to the stored query, it fell back to the
+  // old text until each letter had been written to the database and read back, so ordinary typing
+  // lost letters and put others in the wrong place. Nothing else changes the query while this is
+  // open: choosing a saved view closes the sheet.
+  var queryText by rememberSaveable { mutableStateOf(query) }
+  val changeQuery: (String) -> Unit = { typed ->
+    queryText = typed.take(BriefingViewModel.OUTLINE_QUERY_MAX)
+    onQueryChange(queryText)
+  }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("View options") },
@@ -226,13 +237,13 @@ internal fun PlanViewOptionsDialog(
 
         OptionHeading("Search")
         OutlinedTextField(
-          value = query,
-          onValueChange = onQueryChange,
+          value = queryText,
+          onValueChange = changeQuery,
           label = { Text("Filter by title or note") },
           singleLine = true,
           trailingIcon = {
-            if (query.isNotEmpty()) {
-              IconButton(onClick = { onQueryChange("") }) {
+            if (queryText.isNotEmpty()) {
+              IconButton(onClick = { changeQuery("") }) {
                 Icon(Icons.Default.Close, contentDescription = "Clear search")
               }
             }

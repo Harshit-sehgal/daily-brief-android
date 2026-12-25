@@ -7,6 +7,7 @@ pkg=com.aistudio.dailybrief.jxhvqy
 adb shell settings put global hide_error_dialogs 1
 adb shell svc power stayon true
 adb shell input keyevent 82
+adb logcat -G 8M
 echo "cpu: $(nproc) $(grep -m1 'model name' /proc/cpuinfo)"
 
 install() {
@@ -28,14 +29,14 @@ cell() { # variant cell tasks busyDay perDay
     adb shell am force-stop "$pkg"
   fi
 }
-cells="typing busy scrolls board palette editors timeline"
-for variant in $(ls "$apks" | sort); do
+cells="typing fields outline"
+for variant in base final; do
   install "$variant"
   case $set_ in
   normal) for c in $cells; do cell "$variant" $c 100 15 15; done ;;
   large)
     for c in $cells; do cell "$variant" $c 1000 60 14; done
-    for c in typing scrolls; do cell "$variant" $c 3000 60 14; done
+    for c in typing; do cell "$variant" $c 3000 60 14; done
     ;;
   esac
 done
