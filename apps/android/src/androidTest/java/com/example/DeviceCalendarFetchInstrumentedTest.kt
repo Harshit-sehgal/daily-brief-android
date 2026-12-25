@@ -95,6 +95,18 @@ class DeviceCalendarFetchInstrumentedTest {
   private val expectedIds =
     listOf("device_1", "device_2_200", "device_3_300", "device_4", "device_5", "device_2_600")
 
+  private val account = "recurrence-test"
+
+  private fun asSyncAdapter(uri: Uri): Uri =
+    uri.buildUpon()
+      .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+      .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account)
+      .appendQueryParameter(
+        CalendarContract.Calendars.ACCOUNT_TYPE,
+        CalendarContract.ACCOUNT_TYPE_LOCAL,
+      )
+      .build()
+
   private fun read(provider: CalendarQuery): CalendarFetch =
     DeviceCalendarSync.readInstances(provider, 0L, 1_000L)
 
@@ -186,20 +198,10 @@ class DeviceCalendarFetchInstrumentedTest {
     )
     var calendar: Uri? = null
     try {
-      val account = "recurrence-test"
-      val asSyncAdapter =
-        CalendarContract.Calendars.CONTENT_URI.buildUpon()
-          .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-          .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, account)
-          .appendQueryParameter(
-            CalendarContract.Calendars.ACCOUNT_TYPE,
-            CalendarContract.ACCOUNT_TYPE_LOCAL,
-          )
-          .build()
       calendar =
         requireNotNull(
           resolver.insert(
-            asSyncAdapter,
+            asSyncAdapter(CalendarContract.Calendars.CONTENT_URI),
             ContentValues().apply {
               put(CalendarContract.Calendars.ACCOUNT_NAME, account)
               put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
@@ -223,7 +225,7 @@ class DeviceCalendarFetchInstrumentedTest {
         ContentUris.parseId(
           requireNotNull(
             resolver.insert(
-              Events.CONTENT_URI,
+              asSyncAdapter(Events.CONTENT_URI),
               ContentValues().apply {
                 put(Events.CALENDAR_ID, calendarId)
                 put(Events.TITLE, title)
@@ -237,22 +239,20 @@ class DeviceCalendarFetchInstrumentedTest {
       val single = insert("single") { put(Events.DTEND, start + 1_800_000L) }
       val series =
         insert("series") {
+          put(Events._SYNC_ID, "series")
           put(Events.DURATION, "PT30M")
           put(Events.RRULE, "FREQ=DAILY;COUNT=4")
         }
+      // The way a synced account stores one moved occurrence.
       val moved =
-        ContentUris.parseId(
-          requireNotNull(
-            resolver.insert(
-              ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, series),
-              ContentValues().apply {
-                put(Events.ORIGINAL_INSTANCE_TIME, start + day)
-                put(Events.DTSTART, start + day + 3_600_000L)
-                put(Events.TITLE, "moved")
-              },
-            )
-          )
-        )
+        insert("moved") {
+          put(Events._SYNC_ID, "series_moved")
+          put(Events.ORIGINAL_SYNC_ID, "series")
+          put(Events.ORIGINAL_INSTANCE_TIME, start + day)
+          put(Events.ORIGINAL_ALL_DAY, 0)
+          put(Events.DTSTART, start + day + 3_600_000L)
+          put(Events.DTEND, start + day + 5_400_000L)
+        }
 
       var eventQueries = 0
       val platform = CalendarQuery { uri, projection, sortOrder ->
@@ -275,20 +275,7 @@ class DeviceCalendarFetchInstrumentedTest {
       assertTrue("device_$moved" in ids)
       assertEquals(3, ids.count { it.startsWith("device_${series}_") })
     } finally {
-      calendar?.let {
-        resolver.delete(
-          it.buildUpon()
-            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
-            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, "recurrence-test")
-            .appendQueryParameter(
-              CalendarContract.Calendars.ACCOUNT_TYPE,
-              CalendarContract.ACCOUNT_TYPE_LOCAL,
-            )
-            .build(),
-          null,
-          null,
-        )
-      }
+      calendar?.let { resolver.delete(asSyncAdapter(it), null, null) }
       instrumentation.uiAutomation.dropShellPermissionIdentity()
     }
   }
