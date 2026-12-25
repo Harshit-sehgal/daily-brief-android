@@ -103,7 +103,7 @@ P
   adb shell input keyevent 3; sleep 2
   for page in false true; do
     adb logcat -c || true; adb shell pm clear $PKG >/dev/null
-    instrument 600 talkBack -e tasks 100 -e page $page -e label "api$API:talkback page=$page"
+    instrument 600 talkBack -e tasks 100 -e page $page -e label "api$API:talkback-page-$page"
     adb logcat -d -s MAPREF:I | sed 's/.*MAPREF *: //' | grep -v '^---' | cut -c1-900
     grep -E '^OK' /tmp/out.txt || { echo "RUN FAILED"; grep -m6 -E 'Error|Exception|shortMsg' /tmp/out.txt | cut -c1-400; }
   done
