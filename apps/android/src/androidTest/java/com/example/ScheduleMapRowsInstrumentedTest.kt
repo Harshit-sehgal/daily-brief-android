@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.TouchInjectionScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
@@ -333,6 +334,87 @@ class ScheduleMapRowsInstrumentedTest {
     val moved = listOf(1, 2, 3).mapIndexed { index, number -> before[index] - leftOfRow(number) }
     assertTrue("the swipe moved nothing: $moved", moved[0] > 50f)
     assertEquals("rows came apart: $moved", 1, moved.toSet().size)
+  }
+
+  @Test
+  fun aSwipeCarriesOnWhenAnotherFingerComesToRestOnTheMap() {
+    seed()
+    openMap()
+    val before = leftOfRow(1)
+    touchEmptyTimeline { at ->
+      down(0, at)
+      repeat(4) { moveBy(0, Offset(-20f, 0f)) }
+      down(1, at + Offset(0f, 60f))
+      repeat(4) { moveBy(0, Offset(-20f, 0f)) }
+      up(0)
+      up(1)
+    }
+    val moved = before - leftOfRow(1)
+    assertTrue("the second finger stopped the swipe after $moved px", moved > 100f)
+    assertRange(RANGE_DAYS)
+  }
+
+  @Test
+  fun twoFingersMovingTogetherScrollInsteadOfZooming() {
+    seed()
+    openMap()
+    val before = leftOfRow(1)
+    touchEmptyTimeline { at ->
+      down(0, at)
+      down(1, at + Offset(0f, 60f))
+      repeat(8) {
+        updatePointerBy(0, Offset(-20f, 0f))
+        updatePointerBy(1, Offset(-20f, 0f))
+        move()
+      }
+      up(0)
+      up(1)
+    }
+    val moved = before - leftOfRow(1)
+    assertTrue("two fingers moved the timeline by $moved px", moved > 80f)
+    assertRange(RANGE_DAYS)
+  }
+
+  @Test
+  fun aPinchZoomsWithBothFingersMovingOrWithOneHeldStill() {
+    seed()
+    openMap()
+    touchEmptyTimeline { at ->
+      down(0, at - Offset(90f, 0f))
+      down(1, at + Offset(90f, 0f))
+      repeat(10) {
+        updatePointerBy(0, Offset(7f, 0f))
+        updatePointerBy(1, Offset(-7f, 0f))
+        move()
+      }
+      up(0)
+      up(1)
+    }
+    assertRange(30)
+
+    touchEmptyTimeline { at ->
+      down(0, at - Offset(50f, 0f))
+      down(1, at)
+      repeat(8) { moveBy(1, Offset(8f, 0f)) }
+      up(0)
+      up(1)
+    }
+    assertRange(RANGE_DAYS)
+  }
+
+  /** Fingers land in the first row, near the right edge, days after its only bar has ended. */
+  private fun touchEmptyTimeline(gesture: TouchInjectionScope.(Offset) -> Unit) {
+    val rows = composeRule.onNodeWithTag("gantt_rows").fetchSemanticsNode().boundsInRoot
+    val name = composeRule.onNode(label(1)).fetchSemanticsNode().boundsInRoot
+    val at = Offset(rows.right - 160f, name.center.y)
+    val origin = screenOrigin()
+    composeRule.onNodeWithTag("screen_gantt").performTouchInput { gesture(at - origin) }
+    composeRule.waitForIdle()
+  }
+
+  private fun assertRange(days: Int) {
+    val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
+    composeRule.waitUntil(timeoutMillis = 10_000) { viewModel.ganttRangeDays.value == days }
   }
 
   /** Drags the bottom bar far enough to open the panel, then carries on with the same finger. */

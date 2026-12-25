@@ -9,6 +9,8 @@ import com.example.core.GanttZoom
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableDefaults
@@ -177,6 +179,7 @@ import com.example.ui.theme.rootTitleSize
 import com.example.ui.theme.isShortWindow
 import com.example.ui.theme.gutter
 import com.example.ui.viewmodel.BriefingViewModel
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private sealed interface GanttDisplayRow {
@@ -1481,20 +1484,34 @@ private fun Modifier.sharedHorizontalScroll(
     }
 
 /**
- * Two fingers zoom; one finger is left alone for the scrolls underneath.
+ * Two fingers changing their distance zoom. Everything else is left alone for the scrolls
+ * underneath: one finger, two moving together, and a swipe that another finger comes to rest beside.
  *
- * It listens on the way down to the rows. Waiting for what they leave over would never see a pinch,
- * because the first finger to move far enough has already become a scroll by then.
+ * It listens on the way down to the rows. Waiting for what they leave over would never see a pinch
+ * with one finger held still, because the other has already become a scroll by then.
  */
 private suspend fun PointerInputScope.detectPinch(onPinch: (centroid: Offset, zoom: Float) -> Unit) {
   awaitEachGesture {
     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    val slop = viewConfiguration.touchSlop
+    var movedAlone = Offset.Zero
+    var unclaimed = 1f
+    var pinching = false
     do {
       val event = awaitPointerEvent(PointerEventPass.Initial)
       if (event.changes.count { it.pressed } >= 2) {
         val zoom = event.calculateZoom()
-        if (zoom != 1f) onPinch(event.calculateCentroid(useCurrent = true), zoom)
-        event.changes.forEach { it.consume() }
+        if (pinching) {
+          if (zoom != 1f) onPinch(event.calculateCentroid(useCurrent = true), zoom)
+        } else if (movedAlone.getDistance() <= slop) {
+          unclaimed *= zoom
+          val spread = abs(1f - unclaimed) * event.calculateCentroidSize(useCurrent = false)
+          pinching = spread > slop
+          if (pinching) onPinch(event.calculateCentroid(useCurrent = true), unclaimed)
+        }
+        if (pinching) event.changes.forEach { it.consume() }
+      } else if (!pinching) {
+        movedAlone += event.calculatePan()
       }
     } while (event.changes.any { it.pressed })
   }
