@@ -10,6 +10,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.scrollable
 import com.example.ui.theme.InlineIconSize
 import com.example.ui.theme.Radius
 import androidx.compose.ui.geometry.Offset
@@ -30,6 +33,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -112,15 +116,21 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.getScrollViewportLength
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -128,6 +138,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1297,6 +1308,21 @@ private fun GanttTable(
     Box(
       modifier =
         Modifier.fillMaxWidth()
+          // The sideways scroll is announced once, here, and not by each row. A screen reader pages
+          // the nearest scroller before it leaves it: with one per row, reading down the plan would
+          // drag the whole timeline sideways at every bar.
+          .semantics {
+            isTraversalGroup = true
+            horizontalScrollAxisRange =
+              ScrollAxisRange(
+                value = { horizontalScroll.value.toFloat() },
+                maxValue = { horizontalScroll.maxValue.toFloat() },
+              )
+            getScrollViewportLength { timelineViewportWidthPixels.toFloat() }
+            if (selectedMoveBlockId == null) {
+              scrollBy { x, _ -> horizontalScroll.dispatchRawDelta(x) != 0f }
+            }
+          }
           .pointerInput(rangeDays, selectedMoveBlockId, rightToLeft) {
             // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
             // buttons keep reporting the truth. Move mode owns the pointer instead.
@@ -1342,7 +1368,8 @@ private fun GanttTable(
           contentType = { _, row -> row::class },
         ) { _, row ->
           KeepComposedWhile(row.holdsBlock(selectedMoveBlockId))
-          Row(modifier = Modifier.fillMaxWidth()) {
+          // A group, so a task is read as its name, its button and its bars before the next task.
+          Row(modifier = Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
             GanttLabelRow(
               row = row,
               formatter = formatter,
@@ -1355,7 +1382,11 @@ private fun GanttTable(
             Box(
               modifier =
                 Modifier.weight(1f)
-                  .horizontalScroll(horizontalScroll, enabled = selectedMoveBlockId == null)
+                  .sharedHorizontalScroll(
+                    state = horizontalScroll,
+                    enabled = selectedMoveBlockId == null,
+                    rightToLeft = rightToLeft,
+                  )
             ) {
               GanttCanvasRow(
                 focused = focused,
@@ -1418,6 +1449,36 @@ private fun KeepComposedWhile(needed: Boolean) {
     onDispose { pin?.release() }
   }
 }
+
+/**
+ * One row's window onto the timeline. It follows and drives [state] like `horizontalScroll`, but
+ * leaves describing the scroll to the container, and measuring its extent to the date axis, which
+ * has the same width and is always composed.
+ */
+private fun Modifier.sharedHorizontalScroll(
+  state: ScrollState,
+  enabled: Boolean,
+  rightToLeft: Boolean,
+): Modifier =
+  clipToBounds()
+    .scrollable(
+      state = state,
+      orientation = Orientation.Horizontal,
+      enabled = enabled,
+      reverseDirection =
+        ScrollableDefaults.reverseDirection(
+          layoutDirection = if (rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr,
+          orientation = Orientation.Horizontal,
+          reverseScrolling = false,
+        ),
+    )
+    .layout { measurable, constraints ->
+      val content = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+      val width = content.width.coerceAtMost(constraints.maxWidth)
+      layout(width, content.height) {
+        content.placeRelativeWithLayer(-state.value.coerceIn(0, content.width - width), 0)
+      }
+    }
 
 /**
  * Two fingers zoom; one finger is left alone for the scrolls underneath.
