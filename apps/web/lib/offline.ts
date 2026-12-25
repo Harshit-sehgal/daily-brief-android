@@ -2,8 +2,8 @@
  * What the notebook keeps in the browser so it opens at once and survives a lost signal.
  *
  * The snapshot is the last set of pages the server sent: shown immediately on the next
- * visit and replaced when the network answers. The outbox holds jots written while
- * offline, in order, until they can be sent. Neither is a second source of truth — the
+ * visit and replaced when the network answers. The outbox holds every jot, in order, from
+ * the moment it is written until the server has answered for it. Neither is a second source of truth — the
  * server is — and both fail silently, because a private window with no storage should
  * still be a working notebook.
  */
