@@ -22,6 +22,16 @@ booted() { adb wait-for-device; for i in $(seq 1 120); do [ "$(adb shell getprop
 launch() { adb shell am start -W -n $PKG/com.example.MainActivity > /dev/null; }
 settime() { adb shell "date @$1 >/dev/null 2>&1 || date -s @$1 >/dev/null 2>&1 || date \$(date -d @$1 +%m%d%H%M%Y.%S)" >/dev/null 2>&1; }
 zone() { if [ "$API" -ge 34 ]; then adb shell cmd alarm set-timezone "$1" >/dev/null 2>&1; else adb shell service call alarm 3 s16 "$1" >/dev/null 2>&1; fi; }
+if [ "$SET" = own ]; then
+  for with in notifications-only notifications-and-calendar; do
+    adb shell pm clear $PKG >/dev/null
+    [ $with = notifications-only ] && for p in READ_CALENDAR WRITE_CALENDAR; do adb shell pm revoke $PKG android.permission.$p >/dev/null 2>&1; done
+    adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS >/dev/null 2>&1
+    [ $with = notifications-and-calendar ] && grants
+    echo "=== $with"
+    timeout 900 adb shell am instrument -w -e class com.example.EventReminderAlarmsInstrumentedTest $PKG.test/androidx.test.runner.AndroidJUnitRunner | grep -vE '^\s+at ' | tail -25 | cut -c1-300
+  done
+fi
 if [ "$SET" = random ]; then
   n=0; S0=$SECONDS
   echo "CLOCK $(adb shell date +%s) $(adb shell getprop persist.sys.timezone)"
