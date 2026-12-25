@@ -1,0 +1,75 @@
+name: R3 synclock bench (measurement only)
+
+on:
+  push:
+    branches: [claude/project-thread-c9t4ig-synclock-bench]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: synclock-bench-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: android-actions/setup-android@v4
+      - run: sdkmanager "build-tools;36.0.0" "platforms;android-36" "platforms;android-37.1"
+      - run: bash scripts/synclock-hook.sh
+      - run: ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: bash scripts/perf-package.sh final
+      - name: Put main's own source in place
+        run: |
+          git fetch --depth=1 origin e49e66d1850cb7bf269ba9116d21c4e37849c1f8
+          rm -rf apps/android/src/main
+          git checkout FETCH_HEAD -- apps/android/src/main
+          git diff --stat HEAD
+      - run: bash scripts/synclock-hook.sh
+      - run: ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: bash scripts/perf-package.sh base
+      - uses: actions/upload-artifact@v6
+        with:
+          name: apks
+          if-no-files-found: error
+          path: build/perf-apks/
+
+  bench:
+    name: Bench API ${{ matrix.api-level }} ${{ matrix.set }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { api-level: 24, set: all }
+          - { api-level: 36, set: all }
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v6
+        with:
+          name: apks
+          path: apks
+      - name: Enable KVM access
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash scripts/synclock-bench.sh apks ${{ matrix.set }}
