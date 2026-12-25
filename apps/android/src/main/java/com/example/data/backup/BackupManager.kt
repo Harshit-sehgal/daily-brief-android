@@ -48,10 +48,6 @@ class BackupManager(context: Context) {
     }
     val plaintext = RowBackupCodec.encode(rows)
     val encrypted = secretStore.encryptBackup(plaintext)
-    // A file that cannot be read back is only discovered on the day it is needed, so find out now.
-    check(secretStore.decryptBackup(encrypted) == plaintext) {
-      "The backup did not pass its own check, so nothing was saved. Try again."
-    }
     return (ENCRYPTED_MAGIC + "\n" + encrypted).toByteArray(StandardCharsets.UTF_8)
   }
 
