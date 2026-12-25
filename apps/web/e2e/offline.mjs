@@ -5,14 +5,17 @@
 //   npx next start -p 3012 &   DAILYBRIEF_WEB_BASE=http://localhost:3012 node e2e/offline.mjs
 import assert from "node:assert/strict";
 import http from "node:http";
-import { chromium } from "playwright";
+import * as playwright from "playwright";
+
+// DAILYBRIEF_BROWSER=firefox|webkit runs the same checks in another engine, as in notebook.mjs.
+const engineName = process.env.DAILYBRIEF_BROWSER ?? "chromium";
 
 const base = process.env.DAILYBRIEF_WEB_BASE ?? "http://localhost:3012";
 const api = process.env.DAILYBRIEF_MOCK_API ?? "http://localhost:8097";
 await fetch(`${api}/v1/fixture/reset`, { method: "POST" });
 
-const browser = await chromium.launch({
-  ...(process.env.DAILYBRIEF_CHROME_PATH ? { executablePath: process.env.DAILYBRIEF_CHROME_PATH } : {}),
+const browser = await playwright[engineName].launch({
+  ...(engineName === "chromium" && process.env.DAILYBRIEF_CHROME_PATH ? { executablePath: process.env.DAILYBRIEF_CHROME_PATH } : {}),
 });
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 await context.addInitScript(() => {
