@@ -708,12 +708,14 @@ constructor(
     }
   }
 
-  fun setOutlineQuery(query: String) {
-    viewModelScope.launch {
-      // The saved-view codec caps filter values at 256 characters; keep the live query inside it.
-      repository.writeSetting(SettingKeys.PLAN_OUTLINE_QUERY, query.take(256))
+  private val outlineQueryWrites =
+    LatestWrite<String>(viewModelScope) { query ->
+      repository.writeSetting(SettingKeys.PLAN_OUTLINE_QUERY, query)
       clearActiveSavedView()
     }
+
+  fun setOutlineQuery(query: String) {
+    outlineQueryWrites.save(query.take(OUTLINE_QUERY_MAX))
   }
 
   fun toggleBoardColumnVisible(columnId: String) {
@@ -3445,6 +3447,9 @@ constructor(
 
   companion object {
     private const val STOP_TIMEOUT = 5_000L
+
+    /** The saved-view codec caps filter values here; the live query stays inside it. */
+    internal const val OUTLINE_QUERY_MAX = 256
     private const val DAY_TICK_MS = 60_000L
     private const val AUTO_SYNC_INTERVAL_MS = 30 * 60 * 1000L
     private const val SYNC_DAYS_BACK = 7
