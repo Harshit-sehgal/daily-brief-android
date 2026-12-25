@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const files = new Map<string, string>();
 const directories = new Set<string>();
 let failWrites = false;
+let failMoves = false;
+let failDeletes = false;
 
 function uriOf(parent: string | { uri: string }, name?: string): string {
   const base = typeof parent === "string" ? parent : parent.uri;
@@ -22,6 +24,12 @@ class Directory {
 
   create(): void {
     directories.add(this.uri);
+  }
+
+  delete(): void {
+    if (failDeletes) throw new Error("busy");
+    directories.delete(this.uri);
+    for (const uri of [...files.keys()]) if (uri.startsWith(`${this.uri}/`)) files.delete(uri);
   }
 }
 
@@ -58,6 +66,7 @@ class File {
   }
 
   moveSync(destination: File, options?: { overwrite?: boolean }): void {
+    if (failMoves) throw new Error("disk full");
     if (!files.has(this.uri)) throw new Error("missing source");
     if (files.has(destination.uri) && !options?.overwrite) throw new Error("destination exists");
     files.set(destination.uri, files.get(this.uri)!);
@@ -86,6 +95,8 @@ describe("offline cache native adapter", () => {
     files.clear();
     directories.clear();
     failWrites = false;
+    failMoves = false;
+    failDeletes = false;
   });
 
   it("survives a module reload through document storage and isolates workspaces", async () => {
@@ -127,5 +138,26 @@ describe("offline cache native adapter", () => {
     await expect(reloaded.readCache("today-workspace-a")).resolves.toMatchObject({
       payload: { revision: 1 },
     });
+  });
+
+  it("leaves no half-written page behind when the disk is full", async () => {
+    const cache = await loadCache();
+    failMoves = true;
+    await cache.writeCache("today-workspace-a", { revision: 1 });
+    expect([...files.keys()]).toEqual([]);
+  });
+
+  it("deletes every page at sign-out, and a folder that will not delete stops nothing", async () => {
+    const cache = await loadCache();
+    await cache.writeCache("today-workspace-a", { revision: 1 });
+    failDeletes = true;
+    await expect(cache.clearCache()).resolves.toBeUndefined();
+    failDeletes = false;
+    await cache.clearCache();
+    expect(files.size).toBe(0);
+    await expect(cache.readCache("today-workspace-a")).resolves.toBeNull();
+    // The folder is made again for the next account.
+    await cache.writeCache("today-workspace-b", { revision: 2 });
+    expect(files.size).toBe(1);
   });
 });
