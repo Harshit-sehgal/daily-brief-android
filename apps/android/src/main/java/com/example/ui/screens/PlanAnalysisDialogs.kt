@@ -42,7 +42,7 @@ import com.example.core.PlanScenarios
 import com.example.core.PortfolioTimeline
 import com.example.core.PortfolioRollupResult
 import com.example.core.TimeFormatter
-import com.example.data.model.PlanBaseline
+import com.example.data.database.PlanBaselineSummary
 import com.example.data.model.PlanItem
 import com.example.ui.theme.MinimumTouchTarget
 import com.example.ui.theme.Radius
@@ -62,13 +62,13 @@ private val DialogBodyMaxHeight = 460.dp
 @Composable
 internal fun BaselinesDialog(
   visible: Boolean,
-  baselines: List<PlanBaseline>,
+  baselines: List<PlanBaselineSummary>,
   name: String,
   formatter: TimeFormatter,
   onNameChange: (String) -> Unit,
   onCapture: () -> Unit,
-  onCompare: (PlanBaseline) -> Unit,
-  onDelete: (PlanBaseline) -> Unit,
+  onCompare: (PlanBaselineSummary) -> Unit,
+  onDelete: (PlanBaselineSummary) -> Unit,
   onDismiss: () -> Unit,
 ) {
   if (!visible) return
@@ -164,10 +164,10 @@ internal fun BaselinesDialog(
  */
 @Composable
 internal fun DeleteBaselineDialog(
-  baseline: PlanBaseline?,
+  baseline: PlanBaselineSummary?,
   formatter: TimeFormatter,
   onDismiss: () -> Unit,
-  onDelete: (PlanBaseline) -> Unit,
+  onDelete: (PlanBaselineSummary) -> Unit,
 ) {
   if (baseline == null) return
   AlertDialog(

@@ -10,6 +10,7 @@ import com.example.core.WorkingCalendarSpec
 import com.example.core.PlanBlockPreview
 import com.example.core.WorkingInterval
 import com.example.data.database.AppDatabase
+import com.example.data.database.PlanBaselineSummary
 import com.example.data.database.LegacyPlanCatalogBuilder
 import com.example.data.database.PlanItemWithBlocks
 import com.example.data.model.PlanBlock
@@ -328,7 +329,8 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
     error("That view has too many copies already")
   }
 
-  fun observeBaselines(boardId: String): Flow<List<PlanBaseline>> = planDao.observeBaselines(boardId)
+  fun observeBaselines(boardId: String): Flow<List<PlanBaselineSummary>> =
+    planDao.observeBaselineSummaries(boardId)
 
   /**
    * Captures what the plan looks like right now, under a name.
@@ -344,7 +346,7 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
         require(board.archivedAt == null) { "That Plan is unavailable" }
         val cleanName = requireViewName(name)
         val nameKey = LegacyPlanCatalogBuilder.nameKey(cleanName)
-        require(planDao.getBaselineByNameKey(boardId, nameKey) == null) {
+        require(planDao.countBaselinesNamed(boardId, nameKey) == 0) {
           "A baseline with that name already exists"
         }
         val items = planDao.getAllItems(boardId).filter { it.archivedAt == null }
@@ -385,25 +387,48 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
   }
 
   suspend fun deleteBaseline(id: String, boardId: String): Boolean =
-    withContext(Dispatchers.IO) {
-      database.withTransaction {
-        val baseline = planDao.getBaseline(id)
-        if (baseline == null || baseline.boardId != boardId) return@withTransaction false
-        planDao.deleteBaseline(baseline)
-        true
-      }
-    }
+    withContext(Dispatchers.IO) { planDao.deleteBaselineById(id, boardId) > 0 }
 
   /** The baseline's own tasks and blocks, or null when the record cannot be read. */
   suspend fun readBaseline(id: String): Pair<List<PlanItem>, List<PlanBlock>>? =
     withContext(Dispatchers.IO) {
-      val baseline = planDao.getBaseline(id) ?: return@withContext null
+      // One transaction, so a baseline deleted between two slices cannot be read as a short one.
+      val payload = database.withTransaction { baselinePayload(id) } ?: return@withContext null
       runCatching {
-          PlanBaselineCodec.decodeItems(baseline.itemsJson) to
-            PlanBaselineCodec.decodeBlocks(baseline.blocksJson)
+          PlanBaselineCodec.decodeItems(payload.first) to
+            PlanBaselineCodec.decodeBlocks(payload.second)
         }
         .getOrNull()
     }
+
+  /** The encoded tasks and blocks of a baseline of any size. Call inside a transaction. */
+  private suspend fun baselinePayload(id: String): Pair<String, String>? {
+    val bytes = planDao.getBaselinePayloadBytes(id) ?: return null
+    if (bytes <= LargeText.WHOLE_ROW_MAX_BYTES) {
+      return planDao.getBaseline(id)?.let { it.itemsJson to it.blocksJson }
+    }
+    // Neither column can be null, so no value means an empty one: a plan with nothing scheduled.
+    val items = LargeText.read { start, length -> planDao.getBaselineItemsPart(id, start, length) }
+    val blocks = LargeText.read { start, length -> planDao.getBaselineBlocksPart(id, start, length) }
+    return items.orEmpty() to blocks.orEmpty()
+  }
+
+  /** A journal entry of any size, with its payloads. Call inside a transaction. */
+  private suspend fun fullMutation(id: String): PlanMutation? {
+    val bytes = planDao.getPlanMutationPayloadBytes(id) ?: return null
+    if (bytes <= LargeText.WHOLE_ROW_MAX_BYTES) return planDao.getPlanMutation(id)
+    val targets =
+      LargeText.read { start, length -> planDao.getMutationTargetIdsPart(id, start, length) }
+    return planDao
+      .getPlanMutationHeader(id)
+      ?.copy(
+        targetIdsJson = targets ?: return null,
+        beforeJson =
+          LargeText.read { start, length -> planDao.getMutationBeforePart(id, start, length) },
+        afterJson =
+          LargeText.read { start, length -> planDao.getMutationAfterPart(id, start, length) },
+      )
+  }
 
   /**
    * Puts the schedule back to a baseline, as one journaled command.
@@ -415,10 +440,15 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
   suspend fun restoreBaselineWithUndo(id: String, boardId: String): JournaledPlanResult<Int> =
     withContext(Dispatchers.IO) {
       database.withTransaction {
-        val baseline = requireNotNull(planDao.getBaseline(id)) { "That baseline is unavailable" }
+        val baseline =
+          requireNotNull(planDao.getBaselineSummary(id)) { "That baseline is unavailable" }
         require(baseline.boardId == boardId) { "That baseline belongs to another Plan" }
         val restoredBlocks =
-          requireNotNull(runCatching { PlanBaselineCodec.decodeBlocks(baseline.blocksJson) }.getOrNull()) {
+          requireNotNull(
+            baselinePayload(id)?.let { (_, blocksJson) ->
+              runCatching { PlanBaselineCodec.decodeBlocks(blocksJson) }.getOrNull()
+            }
+          ) {
             "That baseline is unreadable and was not restored"
           }
         val liveItemIds =
@@ -1628,17 +1658,24 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
       }
     }
 
+  /**
+   * What happened on a board, newest first.
+   *
+   * Entries arrive without their payloads: the before and after states are null and the target ids
+   * empty. History shows the summary, the time and the status; only Undo needs the rest, and it
+   * reads the one entry it is undoing.
+   */
   fun observeMutationHistory(boardId: String?, limit: Int = 30): Flow<List<PlanMutation>> {
     require(limit in 1..200) { "History limit must be between 1 and 200" }
-    return planDao.observePlanMutations(boardId, limit)
+    return planDao.observePlanMutationHeaders(boardId, limit)
   }
 
   suspend fun undoLatest(boardId: String?): PlanUndoResult =
     withContext(Dispatchers.IO) {
       val now = System.currentTimeMillis()
-      val latest = planDao.getLatestUndoableMutation(boardId, now)
+      val latest = planDao.getLatestUndoableMutationId(boardId, now)
         ?: return@withContext PlanUndoResult(PlanUndoStatus.UNAVAILABLE)
-      undoMutation(latest.id)
+      undoMutation(latest)
     }
 
   /**
@@ -1649,8 +1686,7 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
     withContext(Dispatchers.IO) {
       database.withTransaction {
         val mutation =
-          planDao.getPlanMutation(id)
-            ?: return@withTransaction PlanUndoResult(PlanUndoStatus.UNAVAILABLE)
+          fullMutation(id) ?: return@withTransaction PlanUndoResult(PlanUndoStatus.UNAVAILABLE)
         val now = System.currentTimeMillis()
         if (mutation.status != PlanMutationStatus.APPLIED) {
           return@withTransaction PlanUndoResult(
