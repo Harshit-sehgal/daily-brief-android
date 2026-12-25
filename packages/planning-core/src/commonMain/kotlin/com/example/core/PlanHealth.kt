@@ -87,7 +87,7 @@ object PlanHealth {
     val clippedFixed = fixedCommitments.mapNotNull { clip(it, rangeStart, rangeEnd) }
     val working = WorkingCalendar.workingIntervals(spec, rangeStart, rangeEnd)
     val freeAfterCommitments =
-      WorkingCalendar.freeIntervals(spec, rangeStart, rangeEnd, clippedFixed)
+      WorkingCalendar.freeWithin(working, spec, rangeStart, rangeEnd, clippedFixed)
     val workingMinutes = working.sumOf(WorkingInterval::durationMinutes)
     val capacityMinutes = freeAfterCommitments.sumOf(WorkingInterval::durationMinutes)
 
@@ -108,7 +108,9 @@ object PlanHealth {
       validBlocks.sumOf { block ->
         val clipped = clip(WorkingInterval(block.startAt, block.endAt), rangeStart, rangeEnd)
           ?: return@sumOf 0
-        (clipped.durationMinutes - intersectionMinutes(listOf(clipped), working)).coerceAtLeast(0)
+        (clipped.durationMinutes -
+            working.within(clipped.startAt, clipped.endAt).sumOf(WorkingInterval::durationMinutes))
+          .coerceAtLeast(0)
       }
     val commitmentOverlap =
       intersectionMinutes(mergedScheduledIntervals, merge(clippedFixed))
@@ -160,6 +162,10 @@ object PlanHealth {
     val dependencyEvaluation = DependencyAnalysis.evaluate(activeItems, blocks, dependencies)
     warnings += dependencyEvaluation.errors
     val risks = mutableListOf<PlanRisk>()
+    val deadlineCapacity by
+      lazy(LazyThreadSafetyMode.NONE) {
+        DeadlineCapacity(spec, rangeStart, rangeEnd, working, clippedFixed, validBlocks)
+      }
     demands.forEach { demand ->
       val dueAt = demand.item.dueAt ?: return@forEach
       when {
@@ -171,14 +177,10 @@ object PlanHealth {
               "${demand.item.title} is unfinished past its deadline",
             )
         demand.unscheduledMinutes != null && demand.unscheduledMinutes > 0 && dueAt <= rangeEnd -> {
-          val occupied = clippedFixed + scheduledIntervalsForOtherTasks(validBlocks, demand.item.id)
           val proposal =
-            WorkingCalendar.propose(
-              spec = spec,
-              rangeStart = rangeStart,
-              rangeEnd = rangeEnd,
+            deadlineCapacity.propose(
+              itemId = demand.item.id,
               effortMinutes = demand.unscheduledMinutes,
-              busy = occupied,
               notBefore = demand.item.startConstraint,
               dueAt = dueAt,
             )
@@ -297,12 +299,6 @@ object PlanHealth {
     return ((numerator + 99) / 100).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
   }
 
-  private fun scheduledIntervalsForOtherTasks(
-    blocks: List<PlanBlock>,
-    itemId: String,
-  ): List<WorkingInterval> =
-    blocks.filter { it.planItemId != itemId }.map { WorkingInterval(it.startAt, it.endAt) }
-
   private fun taskOrder() =
     compareBy<PlanItem> { item ->
         when (item.priority) {
@@ -320,7 +316,7 @@ object PlanHealth {
     left: List<WorkingInterval>,
     right: List<WorkingInterval>,
   ): Int =
-    left.sumOf { a -> right.sumOf { b -> overlapMinutes(a.startAt, a.endAt, b.startAt, b.endAt) } }
+    left.sumOf { a -> right.within(a.startAt, a.endAt).sumOf(WorkingInterval::durationMinutes) }
 
   private fun overlapMinutes(aStart: Long, aEnd: Long, bStart: Long, bEnd: Long): Int =
     ((minOf(aEnd, bEnd) - maxOf(aStart, bStart)).coerceAtLeast(0L) / MINUTE_MS)
