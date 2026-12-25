@@ -27,6 +27,8 @@ import com.example.core.ScheduleAnalysis
 import com.example.data.database.AppDatabase
 import com.example.data.model.BriefingEvent
 import com.example.data.model.EventSource
+import com.example.data.prefs.SettingKeys
+import com.example.data.repository.BriefingRepository
 import com.example.ui.viewmodel.BriefingViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -34,15 +36,37 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 
 /** A source we cannot mutate must never advertise or execute a mutation locally. */
 @RunWith(AndroidJUnit4::class)
 class ReadOnlyEventInstrumentedTest {
-  @get:Rule val composeRule = createAndroidComposeRule<MainActivity>()
-
   private val context
     get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+  /**
+   * With Notion switched off, a sync clears every stored Notion row, and launching the app starts
+   * one when the last is old. It raced the row each test inserts, so make the last sync recent.
+   */
+  @get:Rule(order = 0)
+  val noLaunchSync =
+    object : ExternalResource() {
+      private val repository by lazy { BriefingRepository(context) }
+      private var before: String? = null
+
+      override fun before() = runBlocking<Unit> {
+        before = repository.readSetting(SettingKeys.LAST_SYNC_AT)
+        repository.writeSetting(SettingKeys.LAST_SYNC_AT, System.currentTimeMillis().toString())
+      }
+
+      override fun after() = runBlocking<Unit> {
+        before?.let { repository.writeSetting(SettingKeys.LAST_SYNC_AT, it) }
+          ?: repository.deleteSetting(SettingKeys.LAST_SYNC_AT)
+      }
+    }
+
+  @get:Rule(order = 1) val composeRule = createAndroidComposeRule<MainActivity>()
 
   private val eventId = "notion_readonly_${System.nanoTime()}"
   private val title = "Read-only ${System.nanoTime()}"
