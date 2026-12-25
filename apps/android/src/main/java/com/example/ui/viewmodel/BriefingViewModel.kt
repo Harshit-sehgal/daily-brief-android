@@ -3247,7 +3247,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       } else {
         AlarmScheduler.cancelDailyBrief(appContext)
       }
-      refreshAllReminders()
+      // Opening the app is how a person repairs missing reminders, so trust nothing here.
+      refreshAllReminders(rebuild = true)
     }
   }
 
@@ -3320,7 +3321,10 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
    * Always hands over the complete set, even after one edit: replaceEventReminders cancels whatever
    * is missing from its list and leaves the unchanged ones alone.
    */
-  private suspend fun refreshAllReminders(forceEnabled: Boolean? = null) {
+  private suspend fun refreshAllReminders(
+    forceEnabled: Boolean? = null,
+    rebuild: Boolean = false,
+  ) {
     val now = System.currentTimeMillis()
     val upcoming =
       repository.eventsInRangeOnce(now, ScheduleAnalysis.startOfDayOffset(now, 15))
@@ -3334,7 +3338,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
       events = upcoming,
       leadMinutes = repository.readSetting(SettingKeys.REMINDER_LEAD_MINUTES)?.toIntOrNull() ?: 30,
       enabled = enabled,
-      rebuild = false,
+      rebuild = rebuild,
     )
   }
 
