@@ -104,6 +104,7 @@ class CalendarBench {
               put(Events.CALENDAR_ID, calId)
               put(Events.TITLE, "Meeting $i")
               put(Events.DESCRIPTION, "Agenda for meeting $i")
+              put(Events._SYNC_ID, "sync-$i")
               put(Events.EVENT_TIMEZONE, "UTC")
               val start = windowStart + 86_400_000L + (i % 960) * 45L * 60_000L
               when {
@@ -136,19 +137,26 @@ class CalendarBench {
           requireNotNull(
             cr.query(
               Events.CONTENT_URI,
-              arrayOf(Events._ID, Events.DTSTART),
+              arrayOf(Events._SYNC_ID, Events.DTSTART),
               "${Events.CALENDAR_ID} = ? AND ${Events.RRULE} IS NOT NULL",
               arrayOf(calId.toString()),
               "${Events._ID} DESC",
             )
-          ).use { c -> List(maxOf(1, (target - made) / 50)) { c.moveToNext(); c.getLong(0) to c.getLong(1) } }
+          ).use { c -> List(maxOf(1, (target - made) / 50)) { c.moveToNext(); c.getString(0) to c.getLong(1) } }
         series.forEach { (id, start) ->
           requireNotNull(
             cr.insert(
-              ContentUris.withAppendedId(Events.CONTENT_EXCEPTION_URI, id),
+              adapter(Events.CONTENT_URI),
               ContentValues().apply {
                 put(Events.ORIGINAL_INSTANCE_TIME, start)
+                put(Events.CALENDAR_ID, calId)
+                put(Events.TITLE, "Moved $id")
+                put(Events.EVENT_TIMEZONE, "UTC")
+                put(Events._SYNC_ID, "moved-$id")
+                put(Events.ORIGINAL_SYNC_ID, id)
+                put(Events.ORIGINAL_ALL_DAY, 0)
                 put(Events.DTSTART, start + 600_000L)
+                put(Events.DTEND, start + 2_400_000L)
               },
             )
           )
