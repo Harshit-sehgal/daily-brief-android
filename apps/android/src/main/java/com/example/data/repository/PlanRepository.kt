@@ -7,6 +7,8 @@ import android.content.Context
 import androidx.room.withTransaction
 import com.example.core.WorkingCalendar
 import com.example.core.WorkingCalendarSpec
+import com.example.core.PlanBlockBatch
+import com.example.core.PlanBlockIssue
 import com.example.core.PlanBlockPreview
 import com.example.core.WorkingInterval
 import com.example.data.database.AppDatabase
@@ -1359,7 +1361,7 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
   /** A written block and what it replaced, so the caller can journal without re-reading. */
   private data class BlockWrite(val block: PlanBlock, val before: PlanBlockState?)
 
-  /** The block rules, in one place: a batch cannot get a weaker check than a single save. */
+  /** The rules for one hand-made block. [applyPlanProposals] holds a batch to the same ones. */
   private suspend fun validateAndWriteBlock(input: PlanBlockInput, now: Long): BlockWrite =
       run {
         require(input.endAt > input.startAt) { "A plan block must end after it starts" }
@@ -1390,10 +1392,8 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
         val activeBlocks =
           planDao.getBlocksForBoard(item.boardId).filter { it.planItemId in activeItemIds }
         val bufferMs = workingCalendar.spec.bufferMinutes.toLong() * 60_000L
-        val eventRangeStart =
-          runCatching { Math.subtractExact(input.startAt, bufferMs) }.getOrDefault(Long.MIN_VALUE)
-        val eventRangeEnd =
-          runCatching { Math.addExact(input.endAt, bufferMs) }.getOrDefault(Long.MAX_VALUE)
+        val eventRangeStart = saturatingSubtract(input.startAt, bufferMs)
+        val eventRangeEnd = saturatingAdd(input.endAt, bufferMs)
         val preview =
           PlanBlockPreview.evaluate(
             item = item,
@@ -1409,10 +1409,7 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
             dependencies = planDao.getDependenciesForBoard(item.boardId),
             workSchedule = workingCalendar.spec,
           )
-        require(preview.canCommit) {
-          preview.issues.filter { it.blocking }.joinToString(" ") { it.explanation }
-            .ifBlank { "That Plan block is not safe to schedule" }
-        }
+        requireNoneBlocking(preview.issues.filter(PlanBlockIssue::blocking))
         val block =
           PlanBlock(
             id = input.id ?: "block_${UUID.randomUUID()}",
@@ -1432,6 +1429,19 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
         BlockWrite(block, existing?.toMutationState())
       }
 
+  private fun requireNoneBlocking(issues: List<PlanBlockIssue>) {
+    require(issues.isEmpty()) {
+      issues.joinToString(" ") { it.explanation }
+        .ifBlank { "That Plan block is not safe to schedule" }
+    }
+  }
+
+  private fun saturatingSubtract(value: Long, amount: Long): Long =
+    runCatching { Math.subtractExact(value, amount) }.getOrDefault(Long.MIN_VALUE)
+
+  private fun saturatingAdd(value: Long, amount: Long): Long =
+    runCatching { Math.addExact(value, amount) }.getOrDefault(Long.MAX_VALUE)
+
   /**
    * Writes a whole auto-plan as one command.
    *
@@ -1440,6 +1450,9 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
    * moment ago is a suggestion, not a permit. If any one of them is refused, nothing is written and
    * the reason names the task, and the whole batch is a single History entry so Undo puts the week
    * back exactly as it was.
+   *
+   * The board is read once. Inside this transaction nothing can change under it except the blocks
+   * this command adds, and [PlanBlockBatch] keeps those in view of the next proposal's check.
    */
   suspend fun applyPlanProposals(
     proposals: List<PlanProposal>,
@@ -1453,24 +1466,77 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
           val now = System.currentTimeMillis()
           val created = mutableListOf<PlanBlock>()
 
+          val itemsById = planDao.getAllItems(expectedBoardId).associateBy(PlanItem::id)
+          // Archived tasks keep their blocks during the Undo window but are not part of the live
+          // scheduling graph, exactly as when one block is saved.
+          val activeItems = itemsById.values.filter { it.archivedAt == null }
+          val activeItemIds = activeItems.mapTo(mutableSetOf()) { it.id }
+          val batch =
+            PlanBlockBatch(
+              items = activeItems,
+              blocks =
+                planDao.getBlocksForBoard(expectedBoardId).filter { it.planItemId in activeItemIds },
+              dependencies = planDao.getDependenciesForBoard(expectedBoardId),
+            )
+          val scheduleIdByItem =
+            planDao.getPlanItemSchedulesForBoard(expectedBoardId)
+              .associate { it.planItemId to it.workScheduleId }
+          val calendars = mutableMapOf<String?, PersistedWorkingCalendar>()
+          // A working calendar's buffer is always shorter than a day, so a day either side of the
+          // batch holds every commitment any one proposal could touch.
+          val boardEvents =
+            eventDao
+              .getEventsInRangeSync(
+                saturatingSubtract(proposals.minOf(PlanProposal::startAt), DAY_MS),
+                saturatingAdd(proposals.maxOf(PlanProposal::endAt), DAY_MS),
+              )
+              .filter { it.kanbanBoard == board.name }
+
           proposals.sortedBy(PlanProposal::startAt).forEach { proposal ->
+            // Only a proposal from outside this board costs a lookup, to say which refusal it is.
             val item =
-              requireNotNull(planDao.getItem(proposal.itemId)) { "A proposed task is unavailable" }
+              requireNotNull(itemsById[proposal.itemId] ?: planDao.getItem(proposal.itemId)) {
+                "A proposed task is unavailable"
+              }
             require(item.boardId == expectedBoardId) { "A proposal crossed Plans" }
             require(item.archivedAt == null && !item.locked) {
               "\"${'$'}{item.title}\" is locked or gone, so its proposal was not applied"
             }
-            val saved =
-              validateAndWriteBlock(
-                PlanBlockInput(
-                  planItemId = proposal.itemId,
-                  startAt = proposal.startAt,
-                  endAt = proposal.endAt,
-                ),
-                now = now,
+            require(proposal.endAt > proposal.startAt) { "A plan block must end after it starts" }
+            require(!item.isMilestone) {
+              "Milestones are points in time and cannot carry duration blocks"
+            }
+            val scheduleId = scheduleIdByItem[item.id]
+            val spec = calendars.getOrPut(scheduleId) { loadWorkingCalendar(scheduleId) }.spec
+            val bufferMs = spec.bufferMinutes.toLong() * 60_000L
+            val eventRangeStart = saturatingSubtract(proposal.startAt, bufferMs)
+            val eventRangeEnd = saturatingAdd(proposal.endAt, bufferMs)
+            requireNoneBlocking(
+              batch.blockingIssues(
+                item = item,
+                proposedStart = proposal.startAt,
+                proposedEnd = proposal.endAt,
+                fixedCommitments =
+                  boardEvents
+                    .filter { it.startTime < eventRangeEnd && it.endTime > eventRangeStart }
+                    .map { event -> WorkingInterval(event.startTime, event.endTime) },
+                workSchedule = spec,
               )
-            created += saved.block
+            )
+            val block =
+              PlanBlock(
+                id = "block_${UUID.randomUUID()}",
+                planItemId = item.id,
+                startAt = proposal.startAt,
+                endAt = proposal.endAt,
+                position = batch.nextPosition(item.id),
+                createdAt = now,
+                updatedAt = now,
+              )
+            batch.add(block)
+            created += block
           }
+          planDao.insertBlocks(created)
 
           val mutationId =
             insertMutation(
@@ -2351,6 +2417,7 @@ class PlanRepository internal constructor(private val database: AppDatabase) {
     }
 
     private const val RANK_GAP = 1_000_000L
+    private const val DAY_MS = 24 * 60 * 60_000L
     private const val MAX_WORK_SCHEDULE_NAME_LENGTH = 80
     /** Kept for callers that need a floor; the configured window is read per mutation. */
     internal const val MINIMUM_UNDO_WINDOW_MS = 30_000L
