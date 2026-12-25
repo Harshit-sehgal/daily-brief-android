@@ -135,7 +135,8 @@ object GoogleAccount {
     }
   }
 
-  fun recordPlanCalendar(workspaceId: String, connectionId: String, calendarId: String, at: Long) {
+  /** [at] stays null while a calendar has been made but nothing has been written to it yet. */
+  fun recordPlanCalendar(workspaceId: String, connectionId: String, calendarId: String, at: Long?) {
     Db.dataSource.connection.use { conn ->
       conn.execute(
         "UPDATE calendar_connections SET plan_calendar_id = ?, plan_pushed_at = ? WHERE workspace_id = ? AND id = ?",
