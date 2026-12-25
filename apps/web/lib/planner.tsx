@@ -24,10 +24,10 @@ import {
 import { ApiError, client, leaveForGoogle, savedSession, saveSession } from "./api";
 import { forgetDevice, loadOutbox, loadSnapshot, saveOutbox, saveSnapshot, type Snapshot } from "./offline";
 import { addDays, startOfDay, weekStart } from "./format";
+import { calendarDue } from "./calendar-due";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
 import type { Jot } from "./jot";
-import { calendarDue } from "./calendar-due";
 import type {
   BaselineComparison,
   BaselineSnapshot,
@@ -87,6 +87,7 @@ export type Action =
  *  the highlighter marks what matters, the eraser rubs a line out. */
 export type Tool = "pen" | "pencil" | "highlighter" | "eraser";
 
+const SYNC_EVERY_MS = 10 * 60_000;
 const DRIVE_SETTLE_MS = 12_000;
 
 /** Where the proposal on the desk came from: a whole-week or whole-day plan, or one
@@ -332,7 +333,7 @@ function usePlannerState() {
     let running = false;
     const maybe = async () => {
       if (running || document.visibilityState !== "visible" || !navigator.onLine) return;
-      if (!calendarDue(Date.now(), lastSyncAt, askedAt.current)) return;
+      if (!calendarDue(SYNC_EVERY_MS, Date.now(), lastSyncAt, askedAt.current)) return;
       running = true;
       askedAt.current = Date.now();
       setSyncing(true);

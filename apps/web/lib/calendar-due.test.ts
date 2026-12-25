@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { calendarDue } from "./calendar-due";
+import { calendarDue as due } from "./calendar-due";
 
 const MIN = 60_000;
+const calendarDue = (now: number, lastSyncAt: number | null, askedAt: number | null) => due(10 * MIN, now, lastSyncAt, askedAt);
 const now = Date.UTC(2026, 9, 5, 9, 0);
 
 describe("calendarDue", () => {
