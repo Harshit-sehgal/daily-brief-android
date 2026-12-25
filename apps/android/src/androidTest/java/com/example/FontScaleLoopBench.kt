@@ -168,9 +168,12 @@ class FontScaleLoopBench {
       Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_DESTINATION, "Plan")
     ActivityScenario.launch<MainActivity>(intent)
     Thread.sleep(6_000)
+    if (find("isn't responding") != null) press("Wait")
+    say("bare-start-on-map=${find("Row 0001") != null}")
     if (page) press("Full map")
     Thread.sleep(4_000)
     watch("bare")
+    say("bare-page=${find("Full map") == null} on-map=${find("Row 0001") != null}")
     report("bare-before", 5_000)
     shell("settings put system font_scale $scale")
     Thread.sleep(5_000)
@@ -223,10 +226,15 @@ class FontScaleLoopBench {
     Process.killProcess(Process.myPid())
   }
 
-  private fun find(text: String): AccessibilityNodeInfo? =
-    instrumentation.uiAutomation.rootInActiveWindow
-      ?.findAccessibilityNodeInfosByText(text)
-      ?.firstOrNull()
+  /** Compose does not answer the framework's own search by text, so this walks the nodes. */
+  private fun find(
+    text: String,
+    from: AccessibilityNodeInfo? = instrumentation.uiAutomation.rootInActiveWindow,
+  ): AccessibilityNodeInfo? {
+    if (from == null) return null
+    if ("${from.text}|${from.contentDescription}".contains(text)) return from
+    return (0 until from.childCount).firstNotNullOfOrNull { find(text, from.getChild(it) ?: return@firstNotNullOfOrNull null) }
+  }
 
   private fun press(text: String) {
     var node: AccessibilityNodeInfo? = null

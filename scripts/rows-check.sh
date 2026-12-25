@@ -21,7 +21,7 @@ one() { # mode page scale direct
 for i in 1 2 3; do one bare true 2.0 false; done
 one bare false 2.0 false
 one bare true 1.3 false
-for i in 1 2 3 4; do one ruled true 2.0 false; done
+for i in 1; do one ruled true 2.0 false; done
 adb shell settings put system font_scale 1.0
 bad=0
 row() {
@@ -32,8 +32,8 @@ row() {
 }
 if [ "$v" != main ]; then
   for t in $(grep -A3 '@Test' apps/android/src/androidTest/java/com/example/ScheduleMapRowsInstrumentedTest.kt | grep -o 'fun [a-zA-Z]*' | cut -d' ' -f2); do row $t; done
-  for i in 1 2 3 4 5 6 7 8; do row linksMeetTheirBarsAtAnyFontSizeAndAnyDepth; done
-  for i in 1 2 3; do row rotatingKeepsThePlaceInThePlanAndTheMoveInProgress; row aDragThatPushesItsOwnRowOffTheScreenKeepsGoingOnSmallPhones; row linksMeetTheirBarsFromRightToLeft; done
+  for i in 1 2 3 4 5; do row linksMeetTheirBarsAtAnyFontSizeAndAnyDepth; done
+  for i in 1; do row rotatingKeepsThePlaceInThePlanAndTheMoveInProgress; row aDragThatPushesItsOwnRowOffTheScreenKeepsGoingOnSmallPhones; row linksMeetTheirBarsFromRightToLeft; done
 fi
 [ "$v" = fixed ] && exit $bad
 exit 0

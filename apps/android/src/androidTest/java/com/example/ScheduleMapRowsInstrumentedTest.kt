@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsNode
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -388,17 +390,24 @@ class ScheduleMapRowsInstrumentedTest {
     composeRule.onNodeWithTag("gantt_rows").performScrollToIndex(number)
     composeRule.waitForIdle()
     val row = composeRule.onNodeWithTag("gantt_dependency_task_${taskId(number)}").fetchSemanticsNode()
-    val top = row.positionOnScreen.y
     val fromStart = row.size.width * atDay / RANGE_DAYS
-    val x = row.positionOnScreen.x + if (rightToLeft) row.size.width - fromStart else fromStart
+    val across = if (rightToLeft) row.size.width - fromStart else fromStart
     val expected = row.size.height / 2
     var marked: List<Int> = emptyList()
-    // The screenshot can be a frame behind the composition.
+    // The picture can be a frame behind the composition.
     repeat(10) {
       Thread.sleep(200)
-      val screen = screenshot()
+      // Read from the app's own window where the version allows it: a picture of the screen also
+      // has whatever the system has put on top, such as "System UI isn't responding".
+      val ownWindow = Build.VERSION.SDK_INT >= 26
+      val picture =
+        if (ownWindow) composeRule.onNode(isRoot()).captureToImage().asAndroidBitmap()
+        else screenshot()
+      val corner = if (ownWindow) row.positionInRoot else row.positionOnScreen
       val column =
-        (2 until row.size.height - 2).map { screen.getPixel(x.toInt(), top.toInt() + it) }
+        (2 until row.size.height - 2).map {
+          picture.getPixel((corner.x + across).toInt(), corner.y.toInt() + it)
+        }
       val plain = column.groupingBy { it }.eachCount().maxBy { it.value }.key
       marked = column.indices.filter { difference(column[it], plain) > 40 }.map { it + 2 }
       if (marked.isNotEmpty() && marked.all { abs(it - expected) <= 2 }) return
