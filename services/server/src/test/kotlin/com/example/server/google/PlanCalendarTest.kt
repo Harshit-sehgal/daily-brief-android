@@ -264,6 +264,18 @@ class PlanCalendarTest {
   }
 
   @Test
+  fun `held back again and again, it still gets through a long plan`() {
+    val google = Calendar()
+    val inner = responder
+    var n = 0
+    responder = { call -> if (++n % 5 == 0) google.refusal else inner(call) }
+    google.push(*(0 until 90).map { event("b$it", (it % 24).toLong()) }.toTypedArray())
+
+    assertEquals(90, google.live.size)
+    assertTrue("each wait starts small again", google.waited.all { it < 2_000 })
+  }
+
+  @Test
   fun `a call that was carried out and still answered with an error is not carried out twice`() {
     val google = Calendar()
     google.push(event("a1", 9))

@@ -97,7 +97,7 @@ class GooglePlanCalendar(
 ) : PlanCalendar {
   private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
   private val json = Json { ignoreUnknownKeys = true }
-  private var waits = 0
+  private var waitedMs = 0L
 
   @Serializable
   private data class Id(val id: String)
@@ -186,11 +186,15 @@ class GooglePlanCalendar(
    * answers 409 and is written over, a delete that did answers 410.
    */
   private fun send(method: String, url: String, body: String?, againAfterServerError: Boolean = true): Pair<Int, String> {
+    var wait = 1_000L
     while (true) {
       val answer = sendOnce(method, url, body)
       val again = askedToSlowDown(answer) || (againAfterServerError && answer.first in SERVER_TROUBLE)
-      if (!again || waits == MAX_WAITS) return answer
-      pause((1_000L shl waits++) + Random.nextLong(1_000))
+      if (!again || waitedMs >= PATIENCE_MS) return answer
+      val ms = wait + Random.nextLong(1_000)
+      pause(ms)
+      waitedMs += ms
+      wait *= 2
     }
   }
 
@@ -215,8 +219,8 @@ class GooglePlanCalendar(
   companion object {
     const val CALENDAR_NAME = "Daily Brief"
 
-    /** For the whole push, not for each call: about a minute of patience in all. */
-    private const val MAX_WAITS = 6
+    /** For the whole push, not for each call: Google counts by the minute. */
+    private const val PATIENCE_MS = 60_000L
     private val SERVER_TROUBLE = setOf(500, 502, 503, 504)
     private val RATE_LIMIT = Regex("\"(userRateLimitExceeded|rateLimitExceeded)\"")
   }
