@@ -2,13 +2,13 @@ name: Perf lab
 
 on:
   push:
-    branches: [claude/project-thread-c9t4ig]
+    branches: [claude/project-thread-c9t4ig-uithread-bench]
 
 permissions:
   contents: read
 
 concurrency:
-  group: perf-lab
+  group: perf-lab-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -26,22 +26,24 @@ jobs:
       - uses: gradle/actions/setup-gradle@v6
       - uses: android-actions/setup-android@v4
       - run: sdkmanager "build-tools;36.0.0" "platforms;android-36" "platforms;android-37.1"
-      - run: ./gradlew --no-daemon --stacktrace -PperfLab=1 :app:assembleRelease :app:assembleReleaseAndroidTest
+      - run: ./gradlew --no-daemon --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+      - run: bash scripts/perf-package.sh
       - uses: actions/upload-artifact@v6
         with:
           name: apks
           if-no-files-found: error
-          path: apps/android/build/outputs/apk/**/*.apk
+          path: build/perf-apks/*.apk
 
   bench:
-    name: Bench API ${{ matrix.api-level }}
+    name: Bench API ${{ matrix.api-level }} n=${{ matrix.n }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
         api-level: [24, 36]
+        n: [100, 1000, 3000]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v6
@@ -60,4 +62,4 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/perf-lab.sh apks ${{ matrix.api-level }}
+          script: bash scripts/perf-lab.sh apks ${{ matrix.n }}
