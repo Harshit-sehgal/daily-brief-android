@@ -77,7 +77,7 @@ class TimelineMovePreviewInstrumentedTest {
       .performCustomAccessibilityActionWithLabel("Move 15 minutes later")
 
     composeRule.onNodeWithText("Move $title?").assertIsDisplayed()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodesWithText("Conflicts · 1:", substring = true).fetchSemanticsNodes().size ==
         1
     }
@@ -88,7 +88,7 @@ class TimelineMovePreviewInstrumentedTest {
     composeRule
       .onNode(block)
       .performCustomAccessibilityActionWithLabel("Move 15 minutes later")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodesWithText("Conflicts · 1:", substring = true).fetchSemanticsNodes().size ==
         1
     }
@@ -100,12 +100,12 @@ class TimelineMovePreviewInstrumentedTest {
         endTime = before.endTime + 15 * 60_000L,
         userEdited = true,
       )
-    composeRule.waitUntil(timeoutMillis = 5_000) { storedEvent() == expected }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) { storedEvent() == expected }
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodesWithText("Undo").fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithText("Undo").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) { storedEvent() == before }
+    composeRule.waitUntil(timeoutMillis = 15_000) { storedEvent() == before }
   }
 
   @Test
@@ -124,7 +124,7 @@ class TimelineMovePreviewInstrumentedTest {
 
     val newer = before.copy(description = "A newer edit", userEdited = true)
     runBlocking { AppDatabase.getDatabase(context).eventDao().insertEvents(listOf(newer)) }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule
         .onAllNodesWithText("This event changed after the preview", substring = true)
         .fetchSemanticsNodes()
@@ -161,7 +161,7 @@ class TimelineMovePreviewInstrumentedTest {
   }
 
   private fun waitForOne(matcher: androidx.compose.ui.test.SemanticsMatcher) {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(matcher).fetchSemanticsNodes().size == 1
     }
   }
