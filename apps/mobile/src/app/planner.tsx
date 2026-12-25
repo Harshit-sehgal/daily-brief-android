@@ -14,7 +14,7 @@ import {
 import { MinimumTouchTarget, Radius, Space } from "@/constants/palette";
 import { C } from "@/constants/theme";
 import { ApiError, client, savedSession } from "@/lib/api";
-import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks } from "@/lib/planner-contract";
+import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks, withTask } from "@/lib/planner-contract";
 import { savedThenFresh } from "@/lib/saved-first";
 import type {
   Board,
@@ -82,6 +82,7 @@ export default function PlannerScreen() {
   const [isPreview, setIsPreview] = useState(false);
   const [entryId, setEntryId] = useState<string | null>(null);
   const [title, setTitle] = useState("");
+  const [pending, setPending] = useState<Task[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
@@ -193,28 +194,47 @@ export default function PlannerScreen() {
     }, [refresh]),
   );
 
+  /** The row appears as it is typed, marked "saving…" until the server has it. A refusal takes
+   *  the row away and puts the words back in the box, so nothing pretends to be saved. */
   async function addTask() {
     if (!title.trim() || !selectedId) return;
+    const projectId = selectedId;
+    const task: Task = {
+      id: newTaskId(),
+      boardId: projectId,
+      columnId: board?.stages[0]?.id ?? null,
+      title: title.trim(),
+      rank: (board?.tasks.length ?? 0) + pending.length + 1,
+    };
+    setTitle("");
+    setPending((rows) => [...rows, task]);
     setBusy(true);
     setError(null);
     try {
-      await client.addProjectTask(selectedId, {
-        id: newTaskId(),
-        boardId: selectedId,
-        columnId: board?.stages[0]?.id ?? null,
-        title: title.trim(),
-        rank: (board?.tasks.length ?? 0) + 1,
-      });
-      setTitle("");
-      await loadBoard(selectedId);
-      try {
-        const workspaceTasks = await client.listTasksCached();
-        setTasks(workspaceTasks.data);
-        setStale((current) => current || workspaceTasks.stale);
-      } catch {
-        // The board refresh above is enough to show the newly-created task; the next
-        // successful workspace read will restore the planning set.
+      await client.addProjectTask(projectId, task);
+    } catch (e) {
+      setPending((rows) => rows.filter((row) => row.id !== task.id));
+      // Words typed while this one was on its way are the reader's newer thought.
+      setTitle((current) => current || task.title);
+      setError(e instanceof Error ? e.message : "add failed");
+      setBusy(false);
+      return;
+    }
+    setPending((rows) => rows.filter((row) => row.id !== task.id));
+    setBoard((current) => withTask(current, projectId, task));
+    try {
+      const [nextBoard, workspaceTasks] = await Promise.allSettled([
+        client.boardCached(projectId),
+        client.listTasksCached(),
+      ]);
+      // A kept copy predates this task, so it must not replace the board that shows it.
+      if (nextBoard.status === "fulfilled" && !nextBoard.value.stale) showBoard(projectId, nextBoard.value.data);
+      if (workspaceTasks.status === "fulfilled") {
+        setTasks(workspaceTasks.value.data);
+        setStale((current) => current || workspaceTasks.value.stale);
       }
+      // Without a task set the next successful workspace read restores the planning set.
+      if (nextBoard.status === "rejected") throw nextBoard.reason;
     } catch (e) {
       setError(e instanceof Error ? e.message : "add failed");
     } finally {
@@ -421,11 +441,11 @@ export default function PlannerScreen() {
         ))}
       </ScrollView>
 
-      {board && board.tasks.length === 0 ? <Text style={styles.empty}>No tasks yet</Text> : null}
+      {board && board.tasks.length === 0 && pending.length === 0 ? <Text style={styles.empty}>No tasks yet</Text> : null}
       {stale ? (
         <Text style={styles.stale}>Offline — showing saved data. Plan, Apply and edits need the server.</Text>
       ) : null}
-      {board ? <BoardTasks board={board} /> : null}
+      {board ? <BoardTasks board={board} pending={pending} /> : null}
 
       {portfolio ? <PortfolioWeek portfolio={portfolio} /> : null}
 
@@ -560,10 +580,12 @@ const TaskRow = memo(function TaskRow({ title, meta }: { title: string; meta: st
   );
 });
 
-const BoardTasks = memo(function BoardTasks({ board }: { board: Board }) {
+const BoardTasks = memo(function BoardTasks({ board, pending }: { board: Board; pending: Task[] }) {
   return board.stages.map((stage) => {
-    const stageTasks = board.tasks.filter((t) => (t.columnId ?? null) === stage.id);
-    if (stageTasks.length === 0) return null;
+    const inStage = (t: Task) => (t.columnId ?? null) === stage.id;
+    const stageTasks = board.tasks.filter(inStage);
+    const saving = pending.filter((t) => t.boardId === board.project.id && inStage(t));
+    if (stageTasks.length + saving.length === 0) return null;
     return (
       <View key={stage.id}>
         <Text style={styles.stageTitle}>{stage.name}</Text>
@@ -573,6 +595,9 @@ const BoardTasks = memo(function BoardTasks({ board }: { board: Board }) {
             title={t.title}
             meta={t.effortMinutes != null ? `${t.effortMinutes}m` : "no estimate"}
           />
+        ))}
+        {saving.map((t) => (
+          <TaskRow key={t.id} title={t.title} meta="saving…" />
         ))}
       </View>
     );

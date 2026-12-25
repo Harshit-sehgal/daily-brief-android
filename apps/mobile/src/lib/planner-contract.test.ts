@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks } from "./planner-contract";
+import { removeReplaceableBlocks, toPlanningItems, toScheduledBlocks, withTask } from "./planner-contract";
 
 describe("mobile planner replan contract", () => {
   it("preserves workspace project ownership when planning multiple projects", () => {
@@ -53,5 +53,22 @@ describe("mobile planner replan contract", () => {
       "locked",
       "other",
     ]);
+  });
+});
+
+describe("a task the server has just accepted", () => {
+  const project = { v: 1, id: "p", workspaceId: "w", name: "P", isDefault: true, rank: 0 };
+  const task = { id: "new", boardId: "p", title: "New", rank: 2 };
+  const board = { v: 1, project, stages: [], tasks: [{ id: "old", boardId: "p", title: "Old", rank: 1 }] };
+
+  it("joins its own board once", () => {
+    const next = withTask(board, "p", task);
+    expect(next?.tasks.map((t) => t.id)).toEqual(["old", "new"]);
+    expect(withTask(next, "p", task)).toBe(next);
+  });
+
+  it("stays off the board of a project the reader has moved to", () => {
+    expect(withTask(board, "other", task)).toBe(board);
+    expect(withTask(null, "p", task)).toBeNull();
   });
 });
