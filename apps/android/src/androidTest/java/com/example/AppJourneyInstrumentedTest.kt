@@ -496,12 +496,12 @@ class AppJourneyInstrumentedTest {
         android.database.sqlite.SQLiteDatabase
           .openDatabase(file.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
           .use { db ->
-            db.rawQuery("SELECT id, title, startTime, endTime, isAllDay FROM events WHERE title LIKE 'Defer%'", null)
+            db.rawQuery("SELECT id, title, startTime, endTime, isAllDay FROM briefing_events WHERE title LIKE 'Defer%'", null)
               .use { c ->
                 while (c.moveToNext()) say("ROW|" + (0 until c.columnCount).joinToString("|") { c.getString(it) ?: "null" })
               }
           }
-    }.onFailure { say("ROWERR|$it") }
+      }
     }.onFailure { say("STATEERR|$it") }
     runCatching {
       composeRule.onAllNodes(androidx.compose.ui.test.isRoot()).fetchSemanticsNodes().forEach { root ->
