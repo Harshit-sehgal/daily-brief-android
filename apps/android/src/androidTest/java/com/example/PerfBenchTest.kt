@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Debug
 import android.os.Looper
@@ -102,6 +103,7 @@ class PerfBenchTest {
     val reps = args.getString("reps", "10").toInt()
     runBlocking {
       PlanRepository(context).ensureCatalog()
+      reset()
       seed()
       repository.writeSetting(SettingKeys.ACTIVE_PLAN_BOARD_ID, boardId)
       repository.writeSetting(SettingKeys.PLAN_VIEW, "Outline")
@@ -118,6 +120,7 @@ class PerfBenchTest {
       ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java))
     scenario.onActivity { viewModel = ViewModelProvider(it)[BriefingViewModel::class.java] }
     report("launch", listOf(settle(started, minimumMs = 2_500)))
+    out("debuggable=${context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0}")
     if (screen != "day") {
       waitFor { viewModel.planGanttItems.value.size == n && viewModel.planItems.value.size == n }
       out("loaded health=${viewModel.planHealth.value.unavailableReason}")
@@ -148,17 +151,27 @@ class PerfBenchTest {
         ticks(if (opens.last().settledMs > 6_000) 3 else reps)
         scroll()
         // The map refreshes "now" every thirty seconds; this is what doing nothing costs.
-        val t0 = System.nanoTime()
-        SystemClock.sleep(31_000)
-        report("idle31s", listOf(settle(t0, minimumMs = 0)))
+        if (n == 1000) {
+          tape.clear()
+          PerfLab.samples.clear()
+          val t0 = System.nanoTime()
+          SystemClock.sleep(31_000)
+          report("idle31s", listOf(settle(t0, minimumMs = 0)))
+        }
       }
       "planner" -> {
+        var proposed = -1
         report(
           "propose",
           (0 until reps.coerceAtMost(10)).map {
-            act { viewModel.proposePlan(days = 14) }.also { act { viewModel.dismissPlanProposal() } }
+            act { viewModel.proposePlan(days = 14) }
+              .also {
+                proposed = viewModel.autoPlan.value?.proposals?.size ?: -1
+                act { viewModel.dismissPlanProposal() }
+              }
           },
         )
+        out("proposed=$proposed")
         report(
           "compare",
           (0 until reps.coerceAtMost(10)).map {
@@ -299,6 +312,16 @@ class PerfBenchTest {
       }
       SystemClock.sleep(50)
     }
+  }
+
+  /** Every cell starts from the same rows, whatever the one before it ticked. */
+  private fun reset() {
+    val db = database.openHelper.writableDatabase
+    db.execSQL("DELETE FROM plan_dependencies WHERE boardId = ?", arrayOf<Any>(boardId))
+    db.execSQL("UPDATE plan_items SET parentId = NULL WHERE boardId = ?", arrayOf<Any>(boardId))
+    db.execSQL("DELETE FROM plan_items WHERE boardId = ?", arrayOf<Any>(boardId))
+    db.execSQL("DELETE FROM plan_mutations WHERE boardId = ?", arrayOf<Any>(boardId))
+    db.execSQL("DELETE FROM plan_boards WHERE id = ?", arrayOf<Any>(boardId))
   }
 
   private suspend fun seed() {
