@@ -20,6 +20,26 @@ import com.example.data.model.WorkSchedule
 import com.example.data.model.WorkScheduleWindow
 import kotlinx.coroutines.flow.Flow
 
+/** A baseline as a list needs it: everything except the snapshot it holds. */
+data class PlanBaselineSummary(
+  val id: String,
+  val boardId: String,
+  val name: String,
+  val capturedAt: Long,
+)
+
+/**
+ * A journal entry with its payloads left on disk.
+ *
+ * One entry's before and after states hold every row the command touched. A list of entries never
+ * shows them, and reading them anyway is both the slow part and a hazard: Android refuses to hand
+ * over a row above two megabytes, so one very large command would make the whole list unreadable.
+ */
+private const val MUTATION_HEADERS =
+  "SELECT id, boardId, mutationType, targetType, '[]' AS targetIdsJson, summary, " +
+    "NULL AS beforeJson, NULL AS afterJson, status, origin, schemaVersion, createdAt, " +
+    "updatedAt, undoneAt, expiresAt FROM plan_mutations"
+
 @Dao
 interface PlanDao {
   @Query("SELECT * FROM plan_boards WHERE archivedAt IS NULL ORDER BY rank, name")
@@ -239,20 +259,50 @@ interface PlanDao {
   @Query("SELECT * FROM plan_mutations WHERE id = :id")
   suspend fun getPlanMutation(id: String): PlanMutation?
 
-  @Query(
-    "SELECT * FROM plan_mutations " +
-      "WHERE ((:boardId IS NULL AND boardId IS NULL) OR boardId = :boardId) " +
-      "ORDER BY createdAt DESC, id DESC LIMIT :limit"
-  )
-  fun observePlanMutations(boardId: String?, limit: Int): Flow<List<PlanMutation>>
+  /** One journal entry without its payloads: [PlanMutation.targetIdsJson] and both states. */
+  @Query("$MUTATION_HEADERS WHERE id = :id")
+  suspend fun getPlanMutationHeader(id: String): PlanMutation?
+
+  /**
+   * Newest entries first, without their payloads.
+   *
+   * `IS` rather than `=` because a journal entry may belong to no board, and `IS` is the one
+   * comparison that matches null and still uses the (boardId, createdAt) index. Spelling the null
+   * case as an OR made every read walk the whole journal, which only ever grows.
+   */
+  @Query("$MUTATION_HEADERS WHERE boardId IS :boardId ORDER BY createdAt DESC, id DESC LIMIT :limit")
+  fun observePlanMutationHeaders(boardId: String?, limit: Int): Flow<List<PlanMutation>>
 
   @Query(
-    "SELECT * FROM plan_mutations " +
-      "WHERE ((:boardId IS NULL AND boardId IS NULL) OR boardId = :boardId) " +
+    "SELECT id FROM plan_mutations WHERE boardId IS :boardId " +
       "AND status = 'applied' AND (expiresAt IS NULL OR expiresAt > :now) " +
       "ORDER BY createdAt DESC, id DESC LIMIT 1"
   )
-  suspend fun getLatestUndoableMutation(boardId: String?, now: Long): PlanMutation?
+  suspend fun getLatestUndoableMutationId(boardId: String?, now: Long): String?
+
+  /** The size in bytes of everything [getPlanMutationHeader] leaves out. */
+  @Query(
+    "SELECT length(CAST(targetIdsJson AS BLOB)) + " +
+      "ifnull(length(CAST(beforeJson AS BLOB)), 0) + ifnull(length(CAST(afterJson AS BLOB)), 0) " +
+      "FROM plan_mutations WHERE id = :id"
+  )
+  suspend fun getPlanMutationPayloadBytes(id: String): Long?
+
+  /** [length] bytes of a payload, from [start] counted from one; null when there is no payload. */
+  @Query(
+    "SELECT substr(CAST(targetIdsJson AS BLOB), :start, :length) FROM plan_mutations WHERE id = :id"
+  )
+  suspend fun getMutationTargetIdsPart(id: String, start: Int, length: Int): ByteArray?
+
+  @Query(
+    "SELECT substr(CAST(beforeJson AS BLOB), :start, :length) FROM plan_mutations WHERE id = :id"
+  )
+  suspend fun getMutationBeforePart(id: String, start: Int, length: Int): ByteArray?
+
+  @Query(
+    "SELECT substr(CAST(afterJson AS BLOB), :start, :length) FROM plan_mutations WHERE id = :id"
+  )
+  suspend fun getMutationAfterPart(id: String, start: Int, length: Int): ByteArray?
 
   @Query("SELECT COUNT(*) FROM plan_mutations WHERE boardId = :boardId")
   suspend fun countPlanMutationsForBoard(boardId: String): Int
@@ -266,17 +316,41 @@ interface PlanDao {
   @Query("SELECT COUNT(*) FROM saved_views WHERE boardId = :boardId")
   suspend fun countSavedViewsForBoard(boardId: String): Int
 
-  @Query("SELECT * FROM plan_baselines WHERE boardId = :boardId ORDER BY capturedAt DESC")
-  fun observeBaselines(boardId: String): Flow<List<PlanBaseline>>
+  /** Every baseline's name and date. The snapshots stay on disk until one is opened. */
+  @Query(
+    "SELECT id, boardId, name, capturedAt FROM plan_baselines " +
+      "WHERE boardId = :boardId ORDER BY capturedAt DESC"
+  )
+  fun observeBaselineSummaries(boardId: String): Flow<List<PlanBaselineSummary>>
+
+  @Query("SELECT id, boardId, name, capturedAt FROM plan_baselines WHERE id = :id")
+  suspend fun getBaselineSummary(id: String): PlanBaselineSummary?
+
+  @Query(
+    "SELECT length(CAST(itemsJson AS BLOB)) + length(CAST(blocksJson AS BLOB)) " +
+      "FROM plan_baselines WHERE id = :id"
+  )
+  suspend fun getBaselinePayloadBytes(id: String): Long?
+
+  @Query("SELECT substr(CAST(itemsJson AS BLOB), :start, :length) FROM plan_baselines WHERE id = :id")
+  suspend fun getBaselineItemsPart(id: String, start: Int, length: Int): ByteArray?
+
+  @Query(
+    "SELECT substr(CAST(blocksJson AS BLOB), :start, :length) FROM plan_baselines WHERE id = :id"
+  )
+  suspend fun getBaselineBlocksPart(id: String, start: Int, length: Int): ByteArray?
+
+  @Query("SELECT COUNT(*) FROM plan_baselines WHERE boardId = :boardId AND nameKey = :nameKey")
+  suspend fun countBaselinesNamed(boardId: String, nameKey: String): Int
+
+  @Query("DELETE FROM plan_baselines WHERE id = :id AND boardId = :boardId")
+  suspend fun deleteBaselineById(id: String, boardId: String): Int
 
   @Query("SELECT * FROM plan_baselines WHERE boardId = :boardId ORDER BY capturedAt DESC")
   suspend fun getBaselines(boardId: String): List<PlanBaseline>
 
   @Query("SELECT * FROM plan_baselines WHERE id = :id")
   suspend fun getBaseline(id: String): PlanBaseline?
-
-  @Query("SELECT * FROM plan_baselines WHERE boardId = :boardId AND nameKey = :nameKey LIMIT 1")
-  suspend fun getBaselineByNameKey(boardId: String, nameKey: String): PlanBaseline?
 
   @Insert(onConflict = OnConflictStrategy.ABORT) suspend fun insertBaseline(baseline: PlanBaseline)
 
