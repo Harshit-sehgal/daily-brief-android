@@ -237,10 +237,12 @@ export const client = {
     return api("/v1/plan-blocks");
   },
 
+  /** Without the payment link: making one is a call to Stripe, and every page waits for this read. */
   billing(): Promise<BillingResponse> {
-    return api("/v1/billing");
+    return api("/v1/billing?checkout=0");
   },
 
+  /** A new payment link, for the one place that shows it. */
   checkout(): Promise<{ url: string }> {
     return api("/v1/billing/checkout", { method: "POST", body: "{}" });
   },

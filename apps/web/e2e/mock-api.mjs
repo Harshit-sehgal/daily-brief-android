@@ -100,7 +100,10 @@ function seed() {
     event("Client stand-up", at(1, 10), at(1, 10, 30));
     event("Atlas steering call", at(1, 15), at(1, 16));
     event("Lunch with Priya", at(2, 12, 30), at(2, 13, 30));
-    event("Quarterly planning", at(3, 9, 30), at(3, 12));
+    // Three days off and always inside this week: from Friday, three days on is next week,
+    // and the journeys look for this one on a day of this week that is not today.
+    const midweek = today + 3 * DAY < monday + 7 * DAY ? 3 : -3;
+    event("Quarterly planning", at(midweek, 9, 30), at(midweek, 12));
     event("Client stand-up", at(-1, 10), at(-1, 10, 30));
   
     const homepage = task("p-north", "Rework the homepage hero", 120, { dueAt: at(2, 23, 59), priority: "high" });
@@ -300,6 +303,7 @@ const routes = [
   }],
   ["GET", /^\/v1\/baselines\/([^/]+)\/variance$/, () => ({ v: 1, summary: "Nothing has moved since this baseline.", rows: [] })],
   ["GET", /^\/v1\/billing$/, () => ({ v: 1, tier: "paid", status: "active", limits: { maxProjects: 2147483647, baselines: true, capacity: true }, usage: { projects: world.projects.length, baselines: world.baselines.length } })],
+  ["POST", /^\/v1\/billing\/checkout$/, () => ({ url: "https://checkout.stripe.com/c/mock" })],
   ["POST", /^\/v1\/summary$/, () => ({ v: 1, date: "", text: "A full afternoon: the design review runs into the dentist at 14:30, so one of them has to move. The morning is yours for the homepage hero.", source: "fixture", used: ++world.summaryUsed, limit: 30 })],
   ["POST", /^\/v1\/reconcile$/, () => {
     if (world.pendingEvents) world.events.push(...world.pendingEvents.splice(0));
