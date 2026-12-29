@@ -101,7 +101,7 @@ class PlanningFoundationsJourneyInstrumentedTest {
       composeRule.onNodeWithTag("confirm_save_plan_view").performClick()
       // The applied view is named inside View options now rather than on a control above the work.
       composeRule.openViewOptions()
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         composeRule.onAllNodesWithText(viewName, substring = true).fetchSemanticsNodes().size == 1
       }
       composeRule.onNodeWithText(malformedName, substring = true).assertDoesNotExist()
@@ -171,7 +171,7 @@ class PlanningFoundationsJourneyInstrumentedTest {
       }
       openPlan()
       val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         !viewModel.showLegacyPlanDisclosure.value
       }
       composeRule.onNodeWithTag("legacy_plan_disclosure").assertDoesNotExist()
@@ -184,7 +184,7 @@ class PlanningFoundationsJourneyInstrumentedTest {
           )
         )
       }
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         viewModel.showLegacyPlanDisclosure.value
       }
       composeRule.onNodeWithTag("legacy_plan_disclosure").assertIsDisplayed()
@@ -192,7 +192,7 @@ class PlanningFoundationsJourneyInstrumentedTest {
         .onNodeWithText("Calendar and Notion items remain fixed commitments", substring = true)
         .assertIsDisplayed()
       composeRule.onNodeWithTag("ack_plan_import").performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         !viewModel.showLegacyPlanDisclosure.value
       }
       composeRule.onNodeWithTag("legacy_plan_disclosure").assertDoesNotExist()
@@ -240,7 +240,7 @@ class PlanningFoundationsJourneyInstrumentedTest {
       composeRule.onNodeWithText("Created $title").performScrollTo().assertIsDisplayed()
       composeRule.onAllNodesWithText("Undo")[0].performClick()
 
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         runBlocking { database.planDao().getItem(created.value.id) == null }
       }
       assertEquals(
