@@ -319,6 +319,22 @@ jq -e --argjson before "$(jq '.blocks | length' "${JOURNEY_RUN_DIR}"/journey-tod
   || fail "a rejected proposal changed the schedule"
 step "6. reject → nothing   (+$(( $(start_ms) - T )) ms)"
 
+# ── Two taps on Apply write the plan once ─────────────────────────────────────────────────
+T=$(start_ms)
+for tap in 1 2 3 4 5; do
+  api POST /v1/plan "$REQUEST" "${JOURNEY_RUN_DIR}"/journey-twice.json
+  TWICE_RUN=$(jq -r .runId "${JOURNEY_RUN_DIR}"/journey-twice.json)
+  rm -f "${JOURNEY_RUN_DIR}"/journey-twice-[ab].json
+  api POST "/v1/plan/$TWICE_RUN/apply" - "${JOURNEY_RUN_DIR}"/journey-twice-a.json & FIRST_TAP=$!
+  api POST "/v1/plan/$TWICE_RUN/apply" - "${JOURNEY_RUN_DIR}"/journey-twice-b.json & SECOND_TAP=$!
+  APPLIED=0
+  wait "$FIRST_TAP" && APPLIED=$((APPLIED + 1)) && TWICE_ENTRY=$(jq -r .entryId "${JOURNEY_RUN_DIR}"/journey-twice-a.json)
+  wait "$SECOND_TAP" && APPLIED=$((APPLIED + 1)) && TWICE_ENTRY=$(jq -r .entryId "${JOURNEY_RUN_DIR}"/journey-twice-b.json)
+  [ "$APPLIED" = 1 ] || fail "two applies of one run: $APPLIED were accepted, not 1 (round $tap)"
+  api POST "/v1/plan/$TWICE_ENTRY/undo" - "${JOURNEY_RUN_DIR}"/journey-twice-undo.json
+done
+step "6b. apply twice → once (+$(( $(start_ms) - T )) ms)"
+
 # ── Undo restores exactly, including the original apply after a replacement replan ───────────
 T=$(start_ms)
 api POST "/v1/plan/$ENTRY_ID/undo" - "${JOURNEY_RUN_DIR}"/journey-undo.json

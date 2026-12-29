@@ -59,13 +59,18 @@ object Journal {
   ): Pair<List<BlockRow>, String> =
     applyProposals(workspaceId, proposals.map { ProjectProposal(projectId, it) }, nowMs)
 
-  /** Applies a workspace-wide proposal atomically while preserving each task's project. */
+  /**
+   * Applies a workspace-wide proposal atomically while preserving each task's project.
+   * [claim] runs first in the same transaction, and throws to call the whole thing off.
+   */
   fun applyProposals(
     workspaceId: String,
     proposals: List<ProjectProposal>,
     nowMs: Long,
+    claim: (Connection) -> Unit = {},
   ): Pair<List<BlockRow>, String> =
     Db.inTransaction { conn ->
+      claim(conn)
       val blocks =
         proposals.map {
           BlockRow(
@@ -104,10 +109,12 @@ object Journal {
     expected: List<ScheduledBlockWire>,
     proposals: List<ProjectProposal>,
     nowMs: Long,
+    claim: (Connection) -> Unit = {},
   ): Pair<List<BlockRow>, String>? =
     Db.inTransaction { conn ->
       val expectedIds = expected.map { it.id }
       if (expectedIds.distinct().size != expectedIds.size) return@inTransaction null
+      claim(conn)
       val current =
         if (expectedIds.isEmpty()) {
           emptyList()
@@ -131,6 +138,7 @@ object Journal {
         )
       }.sortedBy { it.id }
       if (current.size != expectedRows.size || current.sortedBy { it.id }.map { it.copy(projectId = null) } != expectedRows) {
+        conn.rollback() // the claim too: nothing was applied
         return@inTransaction null
       }
 
