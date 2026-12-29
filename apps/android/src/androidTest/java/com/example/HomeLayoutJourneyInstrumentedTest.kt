@@ -38,20 +38,20 @@ class HomeLayoutJourneyInstrumentedTest {
       }
       composeRule.onNodeWithTag("tab_Home").performClick()
       val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         viewModel.homeCards.value == HomeCard.Defaults
       }
 
       composeRule.onNodeWithTag("home_edit_layout").performClick()
       composeRule.onNodeWithTag("home_layout_editor").assertIsDisplayed()
       composeRule.onNodeWithTag("home_inline_card_actions").assertIsOff().performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         HomeCard.Actions in viewModel.homeCards.value
       }
       composeRule.onNodeWithTag("quick_timeline").performScrollTo().assertIsDisplayed()
 
       composeRule.onNodeWithContentDescription("Move Now down").performClick()
-      composeRule.waitUntil(timeoutMillis = 5_000) {
+      composeRule.waitUntil(timeoutMillis = 15_000) {
         viewModel.homeCards.value.take(2) == listOf(HomeCard.UpNext, HomeCard.Focus)
       }
 

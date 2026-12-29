@@ -230,7 +230,7 @@ fun GanttScreen(
   val activeBoard by viewModel.activePlanBoard.collectAsStateWithLifecycle()
   val columns by viewModel.planColumns.collectAsStateWithLifecycle()
   val taskRelations by viewModel.planGanttItems.collectAsStateWithLifecycle()
-  val commitments by viewModel.planCommitments.collectAsStateWithLifecycle()
+  val commitments by viewModel.allPlanCommitments.collectAsStateWithLifecycle()
   val selectedDay by viewModel.selectedDay.collectAsStateWithLifecycle()
   val workingCalendar by viewModel.workingCalendar.collectAsStateWithLifecycle()
   val activeWorkingCalendarsState by
