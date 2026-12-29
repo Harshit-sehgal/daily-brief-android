@@ -1,11 +1,22 @@
 package com.example.ui.screens
 
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import com.example.core.GanttOverview
 import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.gestures.detectTapGestures
 import com.example.core.GanttZoom
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.foundation.gestures.ScrollableDefaults
+import androidx.compose.foundation.gestures.ScrollableState
+import androidx.compose.foundation.gestures.scrollable
 import com.example.ui.theme.InlineIconSize
 import com.example.ui.theme.Radius
 import androidx.compose.ui.geometry.Offset
@@ -26,7 +37,12 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,6 +87,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -100,15 +117,25 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.ScrollAxisRange
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.getScrollViewportLength
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -116,7 +143,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.GanttLayout
@@ -153,6 +182,7 @@ import com.example.ui.theme.rootTitleSize
 import com.example.ui.theme.isShortWindow
 import com.example.ui.theme.gutter
 import com.example.ui.viewmodel.BriefingViewModel
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 private sealed interface GanttDisplayRow {
@@ -1183,8 +1213,9 @@ private fun GanttTable(
   focused: Boolean,
 ) {
   val horizontalScroll = rememberScrollState()
-  val verticalScroll = rememberScrollState()
+  val rowScroll = remember(horizontalScroll) { RowScroll(horizontalScroll) }
   val density = LocalDensity.current
+  val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
   var timelineViewportWidthPixels by remember { mutableIntStateOf(0) }
   val window = LocalWindowWidth.current
   // A label that breaks "Migrate" into "Migr / ate" is not a label. On the full page the column can
@@ -1204,15 +1235,73 @@ private fun GanttTable(
 
   LaunchedEffect(range.startInclusiveMs, rangeDays) { horizontalScroll.scrollTo(0) }
 
+  val listState = rememberLazyListState()
+  // Where a row sits is arithmetic rather than measurement, because most rows are never composed.
+  // It is counted in whole pixels, dividers included, exactly as the list lays them out: a rounding
+  // error of half a pixel a row would put the thousandth link on the wrong task.
+  val rowTops =
+    remember(rows, density) {
+      with(density) {
+        val divider = 1.dp.roundToPx()
+        rows.runningFold(0L) { top, row -> top + displayRowHeight(row).roundToPx() + divider }
+      }
+    }
+  val rowGeometry =
+    remember(rows, rowTops, density) {
+      rows.mapIndexedNotNull { index, row ->
+        (row as? GanttDisplayRow.PlanTask)?.let { task ->
+          GanttRowGeometry(
+            itemId = task.layout.item.id,
+            topDp = rowTops[index] / density.density,
+            heightDp = displayRowHeight(row).value,
+            startPosition = task.layout.segments.minOfOrNull { it.startPosition },
+            endPosition = task.layout.segments.maxOfOrNull { it.endPosition },
+          )
+        }
+      }
+    }
+  val connectorPlan =
+    remember(rowGeometry, dependencies, criticalTaskIds) {
+      GanttDependencyPaths.connectors(
+        rows = rowGeometry,
+        dependencies = dependencies.map { Triple(it.id, it.predecessorId, it.successorId) },
+        criticalItemIds = criticalTaskIds,
+      )
+    }
+  val slackBands =
+    remember(rowGeometry, slackMinutesByItemId, rangeMinutes) {
+      GanttDependencyPaths.slackBands(rowGeometry, slackMinutesByItemId, rangeMinutes)
+    }
+  LaunchedEffect(connectorPlan) { onConnectorsPlanned(connectorPlan) }
+
+  val onBarDrag: (GanttDragTarget, Float, Float) -> Unit = { target, deltaPixels, pointerContentX ->
+    val autoScrollRequest =
+      if (timelineViewportWidthPixels <= 0 || horizontalScroll.maxValue == Int.MAX_VALUE) {
+        0f
+      } else {
+        GanttDirectManipulationPolicy.boundedAutoScrollDelta(
+          pointerViewportX = pointerContentX - horizontalScroll.value,
+          viewportWidthPixels = timelineViewportWidthPixels.toFloat(),
+          currentScrollPixels = horizontalScroll.value.toFloat(),
+          maximumScrollPixels = horizontalScroll.maxValue.toFloat(),
+          edgeWidthPixels = autoScrollEdgePixels,
+          maximumStepPixels = autoScrollMaximumStepPixels,
+        )
+      }
+    val consumedScroll = horizontalScroll.dispatchRawDelta(autoScrollRequest)
+    onMoveDrag(target, deltaPixels + consumedScroll, canvasWidthPixels)
+  }
+
   // The date axis is pinned: it lives outside the vertical scroll so the rows move under it while
-  // the axis keeps the day the user is reading. It shares the canvas's horizontal ScrollState, so
-  // one gesture scrolls both in lockstep.
+  // the axis keeps the day the user is reading. It shares one horizontal ScrollState with every
+  // row, so one gesture scrolls them all in lockstep.
   Column(modifier = modifier.fillMaxWidth()) {
     Row(modifier = Modifier.fillMaxWidth()) {
       GanttLabelsHeader(modifier = Modifier.width(labelWidth))
       Box(
         modifier =
           Modifier.weight(1f)
+            .onSizeChanged { timelineViewportWidthPixels = it.width }
             .horizontalScroll(horizontalScroll, enabled = selectedMoveBlockId == null)
       ) {
         GanttAxisRow(
@@ -1223,94 +1312,247 @@ private fun GanttTable(
         )
       }
     }
-    Box(modifier = Modifier.fillMaxWidth().verticalScroll(verticalScroll)) {
-      Row(modifier = Modifier.fillMaxWidth()) {
-        GanttLabels(
-          rows = rows,
-          formatter = formatter,
-          onEditEvent = onEditEvent,
-          onEditTask = onEditTask,
-          onSchedule = onSchedule,
-          onRevealAt = onRevealAt,
-          modifier = Modifier.width(labelWidth),
-        )
-        Box(
-          modifier =
-            Modifier.weight(1f)
-              .onSizeChanged { timelineViewportWidthPixels = it.width }
-              .pointerInput(rangeDays, selectedMoveBlockId) {
-                // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
-                // buttons keep reporting the truth. Move mode owns the pointer instead.
-                if (selectedMoveBlockId != null) return@pointerInput
-                detectTransformGestures { centroid, _, zoom, _ ->
-                  pinchScale *= zoom
-                  val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
-                  if (next != rangeDays) {
-                    val width = size.width.toFloat().takeIf { it > 0f } ?: return@detectTransformGestures
-                    val focus = ((centroid.x + horizontalScroll.value) / width).coerceIn(0f, 1f)
-                    onZoom(next, focus)
-                    pinchScale = 1f
-                  }
-                }
+    Box(
+      modifier =
+        Modifier.fillMaxWidth()
+          // The sideways scroll is announced once, here, and not by each row. A screen reader pages
+          // the nearest scroller before it leaves it: with one per row, reading down the plan would
+          // drag the whole timeline sideways at every bar.
+          .semantics {
+            isTraversalGroup = true
+            horizontalScrollAxisRange =
+              ScrollAxisRange(
+                value = { horizontalScroll.value.toFloat() },
+                maxValue = { horizontalScroll.maxValue.toFloat() },
+              )
+            getScrollViewportLength { timelineViewportWidthPixels.toFloat() }
+            if (selectedMoveBlockId == null) {
+              scrollBy { x, _ -> horizontalScroll.dispatchRawDelta(x) != 0f }
+            }
+          }
+          .pointerInput(rangeDays, selectedMoveBlockId, rightToLeft) {
+            // Pinch is an accelerator for the range buttons, so it lands on 7, 30 or 90 and the
+            // buttons keep reporting the truth. Move mode owns the pointer instead.
+            if (selectedMoveBlockId != null) return@pointerInput
+            detectPinch { centroid, zoom ->
+              pinchScale *= zoom
+              val next = GanttZoom.rangeForScale(rangeDays, pinchScale)
+              if (next != rangeDays) {
+                val fromStart = if (rightToLeft) size.width - centroid.x else centroid.x
+                val timelineX = fromStart - labelWidth.toPx() + horizontalScroll.value
+                onZoom(next, (timelineX / canvasWidthPixels).coerceIn(0f, 1f))
+                pinchScale = 1f
               }
-              .horizontalScroll(horizontalScroll, enabled = selectedMoveBlockId == null)
-        ) {
-        GanttCanvas(
-          focused = focused,
-          rows = rows,
-          ticks = ticks,
-          today = today,
-          canvasWidth = canvasWidth,
-          formatter = formatter,
-          onEditEvent = onEditEvent,
-          onEditTask = onEditTask,
-          onEditBlock = onEditBlock,
-          onMoveBlock = onMoveBlock,
-          selectedMoveBlockId = selectedMoveBlockId,
-          onMoveDragStart = onMoveDragStart,
-          onMoveDrag = { target, deltaPixels, pointerContentX ->
-            val autoScrollRequest =
-              if (
-                timelineViewportWidthPixels <= 0 || horizontalScroll.maxValue == Int.MAX_VALUE
-              ) {
-                0f
-              } else {
-                GanttDirectManipulationPolicy.boundedAutoScrollDelta(
-                  pointerViewportX = pointerContentX - horizontalScroll.value,
-                  viewportWidthPixels = timelineViewportWidthPixels.toFloat(),
-                  currentScrollPixels = horizontalScroll.value.toFloat(),
-                  maximumScrollPixels = horizontalScroll.maxValue.toFloat(),
-                  edgeWidthPixels = autoScrollEdgePixels,
-                  maximumStepPixels = autoScrollMaximumStepPixels,
-                )
-              }
-            val consumedScroll = horizontalScroll.dispatchRawDelta(autoScrollRequest)
-            onMoveDrag(target, deltaPixels + consumedScroll, canvasWidthPixels)
-          },
-          onMoveDragCancel = onMoveDragCancel,
-          onMoveDragEnd = onMoveDragEnd,
-           onMoveAdjust = onMoveAdjust,
-           criticalTaskIds = criticalTaskIds,
-           dependencies = dependencies,
-           dependencyLinkMode = dependencyLinkMode,
-           dependencyLinkSourceId = dependencyLinkSourceId,
-           onSelectDependencyTask = onSelectDependencyTask,
-           slackMinutesByItemId = slackMinutesByItemId,
-          rangeMinutes = rangeMinutes,
-          onConnectorsPlanned = onConnectorsPlanned,
-          defaultNonWorkingBands = defaultNonWorkingBands,
-          taskNonWorkingBands = taskNonWorkingBands,
-          modifier = Modifier.width(canvasWidth),
-        )
+            }
+          }
+    ) {
+      GanttLinkOverlay(
+        connectors = connectorPlan.connectors,
+        slackBands = slackBands,
+        canvasWidthPixels = canvasWidthPixels,
+        horizontalOffset = { -horizontalScroll.value.toFloat() },
+        rightToLeft = rightToLeft,
+        verticalOffset = {
+          val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+          if (first == null || first.index >= rows.size) null
+          else (first.offset - rowTops[first.index]).toFloat()
+        },
+        modifier =
+          Modifier.matchParentSize()
+            .padding(start = labelWidth)
+            .clipToBounds()
+            .testTag("gantt_link_overlay"),
+      )
+      // Only the rows on screen are composed. A plain Column drew every one: slow to open at a
+      // thousand tasks, and a crash at three thousand, past the tallest child Compose can measure.
+      LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxWidth().testTag("gantt_rows"),
+      ) {
+        itemsIndexed(
+          items = rows,
+          key = { index, row -> row.listKey(index) },
+          contentType = { _, row -> row::class },
+        ) { _, row ->
+          KeepComposedWhile(row.holdsBlock(selectedMoveBlockId))
+          // A group, so a task is read as its name, its button and its bars before the next task.
+          Row(modifier = Modifier.fillMaxWidth().semantics { isTraversalGroup = true }) {
+            GanttLabelRow(
+              row = row,
+              formatter = formatter,
+              onEditEvent = onEditEvent,
+              onEditTask = onEditTask,
+              onSchedule = onSchedule,
+              onRevealAt = onRevealAt,
+              modifier = Modifier.width(labelWidth),
+            )
+            Box(
+              modifier =
+                Modifier.weight(1f)
+                  .sharedHorizontalScroll(
+                    state = horizontalScroll,
+                    gestures = rowScroll,
+                    enabled = selectedMoveBlockId == null,
+                    rightToLeft = rightToLeft,
+                  )
+            ) {
+              GanttCanvasRow(
+                focused = focused,
+                row = row,
+                ticks = ticks,
+                today = today,
+                canvasWidth = canvasWidth,
+                formatter = formatter,
+                onEditEvent = onEditEvent,
+                onEditTask = onEditTask,
+                onEditBlock = onEditBlock,
+                onMoveBlock = onMoveBlock,
+                selectedMoveBlockId = selectedMoveBlockId,
+                onMoveDragStart = onMoveDragStart,
+                onMoveDrag = onBarDrag,
+                onMoveDragCancel = onMoveDragCancel,
+                onMoveDragEnd = onMoveDragEnd,
+                onMoveAdjust = onMoveAdjust,
+                criticalTaskIds = criticalTaskIds,
+                dependencyLinkMode = dependencyLinkMode,
+                dependencyLinkSourceId = dependencyLinkSourceId,
+                onSelectDependencyTask = onSelectDependencyTask,
+                defaultNonWorkingBands = defaultNonWorkingBands,
+                taskNonWorkingBands = taskNonWorkingBands,
+                modifier = Modifier.width(canvasWidth),
+              )
+            }
+          }
+        }
       }
     }
   }
+}
+
+/** Stable across a refresh, so the list keeps its place when the plan changes under it. */
+private fun GanttDisplayRow.listKey(index: Int): String =
+  when (this) {
+    is GanttDisplayRow.Group -> "group:$index"
+    is GanttDisplayRow.FixedCommitment -> "event:${item.event.id}"
+    is GanttDisplayRow.PlanTask -> "task:${layout.item.id}"
+  }
+
+private fun GanttDisplayRow.holdsBlock(blockId: String?): Boolean =
+  blockId != null &&
+    this is GanttDisplayRow.PlanTask &&
+    layout.segments.any { it.block.id == blockId }
+
+/**
+ * Keeps this row alive while its block is being moved, wherever the list is scrolled to.
+ *
+ * Picking a block up opens the panel, and the panel takes its height from the list. A bar near the
+ * bottom is then outside the window, and a lazy list would dispose of it together with the drag the
+ * finger is still making.
+ */
+@Composable
+private fun KeepComposedWhile(needed: Boolean) {
+  val container = LocalPinnableContainer.current
+  DisposableEffect(container, needed) {
+    val pin = if (needed) container?.pin() else null
+    onDispose { pin?.release() }
+  }
+}
+
+/**
+ * The shared sideways scroll as the rows' gestures drive it.
+ *
+ * A finger that lands on something already scrolling takes hold of it at once, which is how a touch
+ * stops a fling. With one gesture detector per row, a second finger resting on another row would
+ * take hold the same way and end the first finger's swipe, so a swipe in hand is not reported.
+ */
+private class RowScroll(private val shared: ScrollState) : ScrollableState by shared {
+  private var swipes = 0
+
+  override val isScrollInProgress: Boolean
+    get() = swipes == 0 && shared.isScrollInProgress
+
+  override suspend fun scroll(
+    scrollPriority: MutatePriority,
+    block: suspend ScrollScope.() -> Unit,
+  ) {
+    val swipe = scrollPriority == MutatePriority.UserInput
+    if (swipe) swipes++
+    try {
+      shared.scroll(scrollPriority, block)
+    } finally {
+      if (swipe) swipes--
+    }
+  }
+}
+
+/**
+ * One row's window onto the timeline. It follows and drives [state] like `horizontalScroll`, but
+ * leaves describing the scroll to the container, and measuring its extent to the date axis, which
+ * has the same width and is always composed.
+ */
+private fun Modifier.sharedHorizontalScroll(
+  state: ScrollState,
+  gestures: ScrollableState,
+  enabled: Boolean,
+  rightToLeft: Boolean,
+): Modifier =
+  clipToBounds()
+    .scrollable(
+      state = gestures,
+      orientation = Orientation.Horizontal,
+      enabled = enabled,
+      reverseDirection =
+        ScrollableDefaults.reverseDirection(
+          layoutDirection = if (rightToLeft) LayoutDirection.Rtl else LayoutDirection.Ltr,
+          orientation = Orientation.Horizontal,
+          reverseScrolling = false,
+        ),
+    )
+    .layout { measurable, constraints ->
+      val content = measurable.measure(constraints.copy(maxWidth = Constraints.Infinity))
+      val width = content.width.coerceAtMost(constraints.maxWidth)
+      layout(width, content.height) {
+        content.placeRelativeWithLayer(-state.value.coerceIn(0, content.width - width), 0)
+      }
+    }
+
+/**
+ * Two fingers changing their distance zoom. Everything else is left alone for the scrolls
+ * underneath: one finger, two moving together, and a swipe that another finger comes to rest beside.
+ *
+ * It listens on the way down to the rows. Waiting for what they leave over would never see a pinch
+ * with one finger held still, because the other has already become a scroll by then.
+ */
+private suspend fun PointerInputScope.detectPinch(onPinch: (centroid: Offset, zoom: Float) -> Unit) {
+  awaitEachGesture {
+    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+    val slop = viewConfiguration.touchSlop
+    var movedAlone = Offset.Zero
+    var unclaimed = 1f
+    var pinching = false
+    do {
+      val event = awaitPointerEvent(PointerEventPass.Initial)
+      if (event.changes.count { it.pressed } >= 2) {
+        val zoom = event.calculateZoom()
+        if (pinching) {
+          if (zoom != 1f) onPinch(event.calculateCentroid(useCurrent = true), zoom)
+        } else if (movedAlone.getDistance() <= slop) {
+          unclaimed *= zoom
+          val spread = abs(1f - unclaimed) * event.calculateCentroidSize(useCurrent = false)
+          pinching = spread > slop
+          if (pinching) onPinch(event.calculateCentroid(useCurrent = true), unclaimed)
+        }
+        if (pinching) event.changes.forEach { it.consume() }
+      } else if (!pinching) {
+        movedAlone += event.calculatePan()
+      }
+    } while (event.changes.any { it.pressed })
   }
 }
 
 @Composable
-private fun GanttLabels(
-  rows: List<GanttDisplayRow>,
+private fun GanttLabelRow(
+  row: GanttDisplayRow,
   formatter: TimeFormatter,
   onEditEvent: (BriefingEvent) -> Unit,
   onEditTask: (PlanItem) -> Unit,
@@ -1321,114 +1563,112 @@ private fun GanttLabels(
   val d = LocalDensityTokens.current
   val colors = MaterialTheme.colorScheme
   Column(modifier = modifier.background(colors.surface)) {
-    rows.forEach { row ->
-      when (row) {
-        is GanttDisplayRow.Group -> {
-          Box(
-            modifier =
-              Modifier.fillMaxWidth()
-                .height(GroupHeight)
-                .background(colors.surfaceContainerHigh)
-                .padding(horizontal = Space.sm)
-                .semantics { heading() },
-            contentAlignment = Alignment.CenterStart,
-          ) {
-            Text(
-              row.label.uppercase(),
-              fontSize = d.label,
-              fontWeight = FontWeight.SemiBold,
-              color = colors.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-        is GanttDisplayRow.FixedCommitment -> {
-          val event = row.item.event
-          Column(
-            modifier =
-              Modifier.fillMaxWidth()
-                .height(FixedRowHeight)
-                .clickable(role = Role.Button, onClickLabel = "Edit fixed commitment") {
-                  onEditEvent(event)
-                }
-                .padding(horizontal = Space.sm, vertical = Space.xs),
-            verticalArrangement = Arrangement.Center,
-          ) {
-            Text(
-              event.title,
-              color = colors.onSurface,
-              fontSize = d.body,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-              "FIXED · ${formatter.mediumDay(event.startTime)}",
-              color = colors.onSurfaceVariant,
-              fontSize = d.label,
-              maxLines = 1,
-            )
-          }
-        }
-        is GanttDisplayRow.PlanTask -> {
-          val item = row.layout.item
-          Row(
-            modifier =
-              Modifier.fillMaxWidth()
-                .height(displayRowHeight(row))
-                .semantics {
-                  stateDescription = planTaskStateDescription(row, formatter)
-                }
-                .padding(start = Space.sm + (row.outline.depth * 10).dp, end = Space.xs),
-            verticalAlignment = Alignment.CenterVertically,
-          ) {
-            Column(
-              modifier =
-                Modifier.weight(1f)
-                  .clickable(role = Role.Button, onClickLabel = "Edit Plan task") {
-                    onEditTask(item)
-                  }
-                  .padding(vertical = Space.xs),
-            ) {
-              Text(
-                item.title,
-                color = colors.onSurface,
-                fontSize = d.body,
-                fontWeight = if (row.outline.hasChildren) FontWeight.SemiBold else FontWeight.Normal,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                // Wrap between words or ellipsise; never split a word across two lines.
-                softWrap = true,
-                style = LocalTextStyle.current.copy(lineBreak = LineBreak.Simple),
-              )
-              Text(
-                planTaskSummary(row, formatter),
-                color = colors.onSurfaceVariant,
-                fontSize = d.label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-            row.layout.revealAt?.let { revealAt ->
-              TextButton(
-                onClick = { onRevealAt(revealAt) },
-                modifier = Modifier.heightIn(min = MinimumTouchTarget),
-              ) {
-                Text("Reveal")
-              }
-            }
-            RowIconButton(
-              Icons.Default.Add,
-              if (item.isMilestone) "Set milestone date for ${item.title}"
-              else "Add schedule block for ${item.title}",
-              { onSchedule(item) },
-              modifier = Modifier.testTag("gantt_schedule_task"),
-            )
-          }
+    when (row) {
+      is GanttDisplayRow.Group -> {
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(GroupHeight)
+              .background(colors.surfaceContainerHigh)
+              .padding(horizontal = Space.sm)
+              .semantics { heading() },
+          contentAlignment = Alignment.CenterStart,
+        ) {
+          Text(
+            row.label.uppercase(),
+            fontSize = d.label,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
         }
       }
-      HorizontalDivider(color = colors.outlineVariant)
+      is GanttDisplayRow.FixedCommitment -> {
+        val event = row.item.event
+        Column(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(FixedRowHeight)
+              .clickable(role = Role.Button, onClickLabel = "Edit fixed commitment") {
+                onEditEvent(event)
+              }
+              .padding(horizontal = Space.sm, vertical = Space.xs),
+          verticalArrangement = Arrangement.Center,
+        ) {
+          Text(
+            event.title,
+            color = colors.onSurface,
+            fontSize = d.body,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+          Text(
+            "FIXED · ${formatter.mediumDay(event.startTime)}",
+            color = colors.onSurfaceVariant,
+            fontSize = d.label,
+            maxLines = 1,
+          )
+        }
+      }
+      is GanttDisplayRow.PlanTask -> {
+        val item = row.layout.item
+        Row(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(displayRowHeight(row))
+              .semantics {
+                stateDescription = planTaskStateDescription(row, formatter)
+              }
+              .padding(start = Space.sm + (row.outline.depth * 10).dp, end = Space.xs),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(
+            modifier =
+              Modifier.weight(1f)
+                .clickable(role = Role.Button, onClickLabel = "Edit Plan task") {
+                  onEditTask(item)
+                }
+                .padding(vertical = Space.xs),
+          ) {
+            Text(
+              item.title,
+              color = colors.onSurface,
+              fontSize = d.body,
+              fontWeight = if (row.outline.hasChildren) FontWeight.SemiBold else FontWeight.Normal,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis,
+              // Wrap between words or ellipsise; never split a word across two lines.
+              softWrap = true,
+              style = LocalTextStyle.current.copy(lineBreak = LineBreak.Simple),
+            )
+            Text(
+              planTaskSummary(row, formatter),
+              color = colors.onSurfaceVariant,
+              fontSize = d.label,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
+          row.layout.revealAt?.let { revealAt ->
+            TextButton(
+              onClick = { onRevealAt(revealAt) },
+              modifier = Modifier.heightIn(min = MinimumTouchTarget),
+            ) {
+              Text("Reveal")
+            }
+          }
+          RowIconButton(
+            Icons.Default.Add,
+            if (item.isMilestone) "Set milestone date for ${item.title}"
+            else "Add schedule block for ${item.title}",
+            { onSchedule(item) },
+            modifier = Modifier.testTag("gantt_schedule_task"),
+          )
+        }
+      }
     }
+    HorizontalDivider(color = colors.outlineVariant)
   }
 }
 
@@ -1501,6 +1741,9 @@ private fun GanttAxisRow(
 /**
  * Links and slack, drawn as one overlay rather than per row.
  *
+ * It covers the window, not the whole plan, and reads both scroll positions while drawing: a scroll
+ * moves the links without recomposing a row, and links wholly above or below cost nothing.
+ *
  * The overlay never takes pointer input: a dependency is edited in the ledger, where it can be
  * named and explained, not by aiming at a two-pixel line.
  */
@@ -1508,6 +1751,11 @@ private fun GanttAxisRow(
 private fun GanttLinkOverlay(
   connectors: List<GanttConnector>,
   slackBands: List<GanttSlackBand>,
+  canvasWidthPixels: Float,
+  horizontalOffset: () -> Float,
+  rightToLeft: Boolean,
+  /** Where the first row's top sits, or null while the list has not been laid out. */
+  verticalOffset: () -> Float?,
   modifier: Modifier = Modifier,
 ) {
   val colors = MaterialTheme.colorScheme
@@ -1515,27 +1763,32 @@ private fun GanttLinkOverlay(
   val criticalColor = colors.error
   val slackColor = colors.primary
   Canvas(modifier = modifier) {
+    val originX = horizontalOffset()
+    val originY = verticalOffset() ?: return@Canvas
+    // Bars are placed from the start edge, which is the right one in a right-to-left layout.
+    fun across(fromStart: Float) = if (rightToLeft) size.width - fromStart else fromStart
     slackBands.forEach { band ->
-      val left = (band.fromPosition * size.width).toFloat()
-      val right = (band.toPosition * size.width).toFloat()
+      val start = originX + (band.fromPosition * canvasWidthPixels).toFloat()
+      val end = originX + (band.toPosition * canvasWidthPixels).toFloat()
       drawRect(
         color = slackColor.copy(alpha = 0.12f),
-        topLeft = Offset(left, 0f),
-        size = androidx.compose.ui.geometry.Size((right - left).coerceAtLeast(1f), size.height),
+        topLeft = Offset(minOf(across(start), across(end)), 0f),
+        size = androidx.compose.ui.geometry.Size((end - start).coerceAtLeast(1f), size.height),
       )
     }
     connectors.forEach { connector ->
-      val fromX = (connector.fromPosition * size.width).toFloat()
-      val toX = (connector.toPosition * size.width).toFloat()
-      val fromY = connector.fromDp.dp.toPx()
-      val toY = connector.toDp.dp.toPx()
+      val fromY = originY + connector.fromDp.dp.toPx()
+      val toY = originY + connector.toDp.dp.toPx()
+      if (maxOf(fromY, toY) < 0f || minOf(fromY, toY) > size.height) return@forEach
+      val fromX = originX + (connector.fromPosition * canvasWidthPixels).toFloat()
+      val toX = originX + (connector.toPosition * canvasWidthPixels).toFloat()
       val color = if (connector.critical) criticalColor else linkColor
       val alpha = if (connector.critical) 0.75f else 0.45f
       val elbow = if (connector.backwards) fromX + 8.dp.toPx() else (fromX + toX) / 2f
       listOf(
-        Offset(fromX, fromY) to Offset(elbow, fromY),
-        Offset(elbow, fromY) to Offset(elbow, toY),
-        Offset(elbow, toY) to Offset(toX, toY),
+        Offset(across(fromX), fromY) to Offset(across(elbow), fromY),
+        Offset(across(elbow), fromY) to Offset(across(elbow), toY),
+        Offset(across(elbow), toY) to Offset(across(toX), toY),
       )
         .forEach { (start, end) ->
           drawLine(color = color, start = start, end = end, strokeWidth = 2f, alpha = alpha)
@@ -1545,8 +1798,8 @@ private fun GanttLinkOverlay(
 }
 
 @Composable
-private fun GanttCanvas(
-  rows: List<GanttDisplayRow>,
+private fun GanttCanvasRow(
+  row: GanttDisplayRow,
   ticks: List<GanttLayout.Tick>,
   today: GanttLayout.Today?,
   canvasWidth: Dp,
@@ -1562,109 +1815,60 @@ private fun GanttCanvas(
   onMoveDragEnd: () -> Unit,
   onMoveAdjust: (GanttDragTarget, Int) -> Boolean,
   criticalTaskIds: Set<String>,
-  dependencies: List<PlanDependency>,
   dependencyLinkMode: Boolean,
   dependencyLinkSourceId: String?,
   onSelectDependencyTask: (PlanItem) -> Unit,
-  slackMinutesByItemId: Map<String, Long>,
-  rangeMinutes: Long,
-  onConnectorsPlanned: (GanttConnectorPlan) -> Unit,
   defaultNonWorkingBands: List<NonWorkingBand>,
   taskNonWorkingBands: Map<String, List<NonWorkingBand>>,
   modifier: Modifier = Modifier,
   focused: Boolean,
 ) {
   val colors = MaterialTheme.colorScheme
-  // Rows are laid out in a column of known heights, so where each bar sits is arithmetic rather
-  // than measurement. Doing it here keeps the link drawing in one place instead of per row.
-  val rowGeometry =
-    remember(rows) {
-      var top = 0f
-      rows.mapNotNull { row ->
-        val height = displayRowHeight(row).value
-        val geometry =
-          (row as? GanttDisplayRow.PlanTask)?.let { task ->
-            GanttRowGeometry(
-              itemId = task.layout.item.id,
-              topDp = top,
-              heightDp = height,
-              startPosition = task.layout.segments.minOfOrNull { it.startPosition },
-              endPosition = task.layout.segments.maxOfOrNull { it.endPosition },
-            )
-          }
-        top += height
-        geometry
-      }
+  Column(modifier = modifier) {
+    when (row) {
+      is GanttDisplayRow.Group ->
+        Box(
+          modifier =
+            Modifier.fillMaxWidth()
+              .height(GroupHeight)
+              .background(colors.surfaceContainerHigh)
+              .ganttGrid(ticks, today, colors.outlineVariant, colors.primary)
+        )
+      is GanttDisplayRow.FixedCommitment ->
+        FixedCommitmentCanvasRow(
+          item = row.item,
+          ticks = ticks,
+          today = today,
+          canvasWidth = canvasWidth,
+          formatter = formatter,
+          onEditEvent = onEditEvent,
+          nonWorkingBands = defaultNonWorkingBands,
+        )
+      is GanttDisplayRow.PlanTask ->
+        PlanTaskCanvasRow(
+          row = row,
+          ticks = ticks,
+          today = today,
+          canvasWidth = canvasWidth,
+          formatter = formatter,
+          onEditTask = onEditTask,
+          onEditBlock = onEditBlock,
+          onMoveBlock = onMoveBlock,
+          selectedMoveBlockId = selectedMoveBlockId,
+          onMoveDragStart = onMoveDragStart,
+          onMoveDrag = onMoveDrag,
+          onMoveDragCancel = onMoveDragCancel,
+          onMoveDragEnd = onMoveDragEnd,
+          onMoveAdjust = onMoveAdjust,
+          isCritical = row.layout.item.id in criticalTaskIds,
+          dependencyLinkMode = dependencyLinkMode,
+          dependencyLinkSourceId = dependencyLinkSourceId,
+          onSelectDependencyTask = onSelectDependencyTask,
+          nonWorkingBands = taskNonWorkingBands[row.layout.item.id] ?: defaultNonWorkingBands,
+          focused = focused,
+        )
     }
-  val connectorPlan =
-    remember(rowGeometry, dependencies, criticalTaskIds) {
-      GanttDependencyPaths.connectors(
-        rows = rowGeometry,
-        dependencies = dependencies.map { Triple(it.id, it.predecessorId, it.successorId) },
-        criticalItemIds = criticalTaskIds,
-      )
-    }
-  val slackBands =
-    remember(rowGeometry, slackMinutesByItemId, rangeMinutes) {
-      GanttDependencyPaths.slackBands(rowGeometry, slackMinutesByItemId, rangeMinutes)
-    }
-  LaunchedEffect(connectorPlan) { onConnectorsPlanned(connectorPlan) }
-  val totalHeight = remember(rows) { rows.fold(0.dp) { total, row -> total + displayRowHeight(row) } }
-  Box(modifier = modifier) {
-    GanttLinkOverlay(
-      connectors = connectorPlan.connectors,
-      slackBands = slackBands,
-      modifier = Modifier.fillMaxWidth().height(totalHeight).testTag("gantt_link_overlay"),
-    )
-  Column {
-    rows.forEach { row ->
-      when (row) {
-        is GanttDisplayRow.Group ->
-          Box(
-            modifier =
-              Modifier.fillMaxWidth()
-                .height(GroupHeight)
-                .background(colors.surfaceContainerHigh)
-                .ganttGrid(ticks, today, colors.outlineVariant, colors.primary)
-          )
-        is GanttDisplayRow.FixedCommitment ->
-          FixedCommitmentCanvasRow(
-            item = row.item,
-            ticks = ticks,
-            today = today,
-            canvasWidth = canvasWidth,
-            formatter = formatter,
-            onEditEvent = onEditEvent,
-            nonWorkingBands = defaultNonWorkingBands,
-          )
-        is GanttDisplayRow.PlanTask ->
-          PlanTaskCanvasRow(
-            row = row,
-            ticks = ticks,
-            today = today,
-            canvasWidth = canvasWidth,
-            formatter = formatter,
-            onEditTask = onEditTask,
-            onEditBlock = onEditBlock,
-            onMoveBlock = onMoveBlock,
-            selectedMoveBlockId = selectedMoveBlockId,
-            onMoveDragStart = onMoveDragStart,
-            onMoveDrag = onMoveDrag,
-            onMoveDragCancel = onMoveDragCancel,
-            onMoveDragEnd = onMoveDragEnd,
-             onMoveAdjust = onMoveAdjust,
-             isCritical = row.layout.item.id in criticalTaskIds,
-             dependencyLinkMode = dependencyLinkMode,
-             dependencyLinkSourceId = dependencyLinkSourceId,
-             onSelectDependencyTask = onSelectDependencyTask,
-             nonWorkingBands =
-              taskNonWorkingBands[row.layout.item.id] ?: defaultNonWorkingBands,
-            focused = focused,
-          )
-      }
-      HorizontalDivider(color = colors.outlineVariant)
-    }
-    }
+    HorizontalDivider(color = colors.outlineVariant)
   }
 }
 
