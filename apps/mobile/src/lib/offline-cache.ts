@@ -44,17 +44,24 @@ async function persist(key: string, entry: CacheEntry): Promise<void> {
   }
   const file = fileFor(key);
   if (!file) return;
+  let temporary: File | null = null;
   try {
     const dir = file.parentDirectory;
     if (!dir.exists) dir.create({ intermediates: true, idempotent: true });
 
     // Write a sibling first, then replace the destination. A process death or
     // full disk must leave the previous complete entry readable.
-    const temporary = new File(dir, `${file.name}.${entry.savedAt}.tmp`);
+    temporary = new File(dir, `${file.name}.${entry.savedAt}.tmp`);
     temporary.write(encodeCacheEntry(entry));
     temporary.moveSync(file, { overwrite: true });
   } catch {
-    // A failed write must never fail the request that produced the payload.
+    // A failed write must never fail the request that produced the payload, nor leave half a
+    // page behind on a disk that is already full.
+    try {
+      if (temporary?.exists) temporary.delete();
+    } catch {
+      /* nothing more to do */
+    }
   }
 }
 
@@ -72,16 +79,44 @@ export async function writeCache(key: string, payload: unknown): Promise<void> {
   await next;
 }
 
+/** A write the disk refused leaves an older page there than the one this session has seen. */
+function newer(key: string, stored: CacheEntry): CacheEntry {
+  const held = memory.get(key);
+  if (held && held.savedAt > stored.savedAt) return held;
+  memory.set(key, stored);
+  return stored;
+}
+
+/** Forget what this run of the app has seen; pages on disk stay for their own workspace. */
+export function forgetMemory(): void {
+  memory.clear();
+}
+
+/** Delete every saved page. Never throws: a page that will not delete must not stop a sign-out. */
+export async function clearCache(): Promise<void> {
+  await Promise.allSettled([...writes.values()]);
+  memory.clear();
+  try {
+    if (Platform.OS === "web") {
+      const storage = window.localStorage;
+      const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
+      for (const key of keys) if (key?.startsWith(WEB_CACHE_PREFIX)) storage.removeItem(key);
+      return;
+    }
+    const dir = new Directory(Paths.document, CACHE_DIR);
+    if (dir.exists) dir.delete();
+  } catch {
+    // The pages are still keyed by workspace, so another account cannot open them.
+  }
+}
+
 export async function readCache(key: string): Promise<CacheEntry | null> {
   if (Platform.OS === "web") {
     try {
       const raw = window.localStorage.getItem(webKey(key));
       if (raw) {
         const parsed = decodeCacheEntry(raw);
-        if (parsed) {
-          memory.set(key, parsed);
-          return parsed;
-        }
+        if (parsed) return newer(key, parsed);
         // Remove a malformed entry so a subsequent successful refresh can
         // recover cleanly instead of parsing the same damaged value forever.
         window.localStorage.removeItem(webKey(key));
@@ -96,10 +131,7 @@ export async function readCache(key: string): Promise<CacheEntry | null> {
     try {
       if (file.exists) {
         const parsed = decodeCacheEntry(file.textSync());
-        if (parsed) {
-          memory.set(key, parsed);
-          return parsed;
-        }
+        if (parsed) return newer(key, parsed);
         // A corrupt native entry is a miss, and deleting it makes recovery
         // deterministic once the next online response is cached.
         file.delete();

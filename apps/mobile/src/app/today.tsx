@@ -1,12 +1,14 @@
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { Radius, Space } from "@/constants/palette";
 
 import { C } from "@/constants/theme";
 import { hm, ui } from "@/constants/ui";
+import { useSessionVersion } from "@/hooks/use-session-version";
 import { client, savedSession } from "@/lib/api";
+import { savedThenFresh } from "@/lib/saved-first";
 import type { ExternalEvent, SummaryResponse, TodayBlock, TodayResponse } from "@/lib/types";
 
 function formatTime(epochMs: number): string {
@@ -79,27 +81,50 @@ type DayRow = {
   isDeadline: boolean;
 };
 
+/** Keyed by the session: the tab stays mounted through a sign-out, and the next account must not
+ *  open on this one's day. */
 export default function TodayScreen() {
+  return <Today key={useSessionVersion()} />;
+}
+
+function Today() {
   const router = useRouter();
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [summary, setSummary] = useState<SummaryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  const [updating, setUpdating] = useState(false);
+  const opened = useRef(false);
+  const latest = useRef(0);
 
   const refresh = useCallback(async () => {
+    // Coming back to the tab starts a second read beside a slow first one. Only the last one
+    // started may say whether the page is updating, offline or in error.
+    const turn = ++latest.current;
+    const isLatest = () => turn === latest.current;
     try {
       if (!(await savedSession())) {
         router.replace("/");
         return;
       }
       setError(null);
-      const cached = await client.todayCached();
-      setToday(cached.data);
-      setStale(cached.stale);
+      setUpdating(true);
+      // Cleared here and not with the answer, which may arrive after a brief written meanwhile.
       setSummary(null);
+      // Only the first open shows the kept day; after that the screen already has one.
+      const cached = await savedThenFresh(
+        () => (opened.current ? Promise.resolve(null) : client.todaySaved()),
+        () => client.todayCached(),
+        setToday,
+      );
+      opened.current = true;
+      setToday(cached.data);
+      if (isLatest()) setStale(cached.stale);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "load failed");
+      if (isLatest()) setError(e instanceof Error ? e.message : "load failed");
+    } finally {
+      if (isLatest()) setUpdating(false);
     }
   }, [router]);
 
@@ -176,7 +201,10 @@ export default function TodayScreen() {
     <ScrollView style={ui.screen} contentContainerStyle={ui.content}>
       <View style={styles.head}>
         <View style={styles.headText}>
-          <Text style={ui.eyebrow}>{today.date}</Text>
+          <Text style={ui.eyebrow}>
+            {today.date}
+            {updating ? " · updating…" : ""}
+          </Text>
           <Text style={ui.h1}>Today</Text>
         </View>
         <Pressable style={ui.btnQuiet} onPress={syncCalendar} disabled={busy} accessibilityRole="button">

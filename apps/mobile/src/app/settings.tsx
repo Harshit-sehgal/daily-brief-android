@@ -6,6 +6,7 @@ import { Radius, Space } from "@/constants/palette";
 
 import { C } from "@/constants/theme";
 import { ui } from "@/constants/ui";
+import { useSessionVersion } from "@/hooks/use-session-version";
 import { API_BASE, clearSession, client, savedSession } from "@/lib/api";
 import { unregisterPushToken } from "@/lib/push";
 import type { WorkSchedule, WorkWindow } from "@/lib/types";
@@ -59,7 +60,13 @@ function replaceWeeklyWindow(schedule: WorkSchedule, dayOfWeek: number, startMin
   };
 }
 
+/** Keyed by the session: the tab stays mounted through a sign-out, and saving one account's
+ *  hours into the next one's workspace would be worse than showing them. */
 export default function SettingsScreen() {
+  return <Settings key={useSessionVersion()} />;
+}
+
+function Settings() {
   const router = useRouter();
   const [workspaceId, setWorkspaceId] = useState<string | null>(null);
   const [scheduleDraft, setScheduleDraft] = useState<WorkSchedule | null>(null);

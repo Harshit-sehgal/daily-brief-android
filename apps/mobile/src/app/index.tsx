@@ -9,13 +9,20 @@ import { Space } from "@/constants/palette";
 import { C } from "@/constants/theme";
 import { ui } from "@/constants/ui";
 import { makeRedirectUri } from "@/app/auth-callback";
+import { useSessionVersion } from "@/hooks/use-session-version";
 import { API_BASE, client, savedSession, saveSession } from "@/lib/api";
 
 // The fixture endpoint exists only for local acceptance runs. Production builds must not
 // advertise a demo path that the production server deliberately does not expose.
 const FIXTURE = process.env.EXPO_PUBLIC_FIXTURE === "1";
 
+/** Keyed by the session: this screen is still mounted behind the tabs when the reader signs out,
+ *  with its one check for a session long done, and would otherwise spin for good. */
 export default function LoginScreen() {
+  return <Login key={useSessionVersion()} />;
+}
+
+function Login() {
   const router = useRouter();
   const [checking, setChecking] = useState(true);
   const [busy, setBusy] = useState(false);

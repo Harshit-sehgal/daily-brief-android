@@ -19,7 +19,12 @@ authoritative for Apply, and the local engine (`modules/planner-engine`) powers 
 ## Offline posture
 
 Today, the project list, project boards, and the weekly portfolio strip cache their last
-successful payload per workspace under the app's document directory. If the server is
+successful payload per workspace under the app's document directory. Today (while the kept day
+is still today) and the Planner open on that copy and replace it when the server answers; a
+read that stays silent for 20 seconds counts as unreachable. A write gets a minute, plus time to
+upload; after that the app says the outcome is unknown and never resends by itself. An added
+task keeps its id when the reader adds it again, so it cannot be stored twice. Signing out
+deletes every saved page. If the server is
 unreachable, those screens show the cached data with an explicit offline label. Planning can
 still produce a local preview when the native engine is available, but a missing or stale
 schedule snapshot keeps that preview non-authoritative; Apply, task edits,
@@ -31,7 +36,8 @@ The persistence rules are covered by `npm test` in
 `src/lib/offline-cache.native.test.ts`: payload round-trip, legacy-entry compatibility,
 corruption rejection, workspace/project key isolation, web-storage reload behavior, native
 document-storage reload, malformed-entry cleanup, atomic replacement, and failed-storage-write
-posture. The native test uses an in-memory adapter model; native file persistence and
+posture. `src/screens.test.tsx` draws the real screens with React Native Web against a stand-in
+network: two projects, answers out of order, lost replies, and a change of account. The native test uses an in-memory adapter model; native file persistence and
 offline/restart behavior still require a real device run.
 
 ## Push
