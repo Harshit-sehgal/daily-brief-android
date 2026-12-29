@@ -6,7 +6,7 @@ import { addDays, clock, count, hm, longDate, weekday } from "@/lib/format";
 import { jotLines, parseJot } from "@/lib/jot";
 import { useCanHover } from "@/lib/use-phone";
 import type { Task } from "@/lib/types";
-import { CarryToDay, useCarry } from "./drag";
+import { CarryToDay, useCarry, useDropTarget } from "./drag";
 import { JotLine, USUAL_EFFORT } from "./jot";
 import { Circled, Exclaim, Tick } from "./marks";
 import { TaskBullet, TaskFacts, taskClass } from "./task";
@@ -149,7 +149,7 @@ export function StripWeek() {
 
 function WeekStrip({ day, onChoose }: { day: number; onChoose: (d: number) => void }) {
   const p = usePlanner();
-  const carry = useCarry();
+  const target = useDropTarget();
   return (
     <div className="week-strip" role="group" aria-label="Choose a day">
       <TurnWeek by={-1} />
@@ -167,8 +167,8 @@ function WeekStrip({ day, onChoose }: { day: number; onChoose: (d: number) => vo
               r.isPast && "is-past",
               r.over && "is-over",
               r.capacity === 0 && "is-off",
-              carry?.drag && r.droppable && "is-droppable",
-              carry?.drag?.over === d && "is-drop-target",
+              target?.carrying && r.droppable && "is-droppable",
+              target?.over === d && "is-drop-target",
             ]
               .filter(Boolean)
               .join(" ")}
@@ -209,7 +209,7 @@ export function TurnWeek({ by }: { by: 1 | -1 }) {
 
 function Day({ day, compact = false }: { day: number; compact?: boolean }) {
   const p = usePlanner();
-  const carry = useCarry();
+  const target = useDropTarget();
   const r = readDay(p, day);
   const headingId = `day-${day}`;
 
@@ -221,8 +221,8 @@ function Day({ day, compact = false }: { day: number; compact?: boolean }) {
         r.isToday && "is-today",
         r.isPast && "is-past",
         r.over && "is-over",
-        carry?.drag && r.droppable && "is-droppable",
-        carry?.drag?.over === day && "is-drop-target",
+        target?.carrying && r.droppable && "is-droppable",
+        target?.over === day && "is-drop-target",
       ]
         .filter(Boolean)
         .join(" ")}
@@ -299,8 +299,8 @@ function DayEntryLine({ entry: e, day, next }: { entry: Entry; day: number; next
 /** The planner's answer to a task carried onto this day, written in the day itself. */
 function DropAnswer({ day }: { day: number }) {
   const p = usePlanner();
-  const carry = useCarry();
-  if (carry?.placing === day && p.busy === "place") {
+  const target = useDropTarget();
+  if (target?.placing === day && p.busy === "place") {
     return (
       <p className="drop-answer drop-pending" role="status">
         Pencilling it in…
@@ -422,7 +422,7 @@ function InboxRow({ task: t, hover }: { task: Task; hover: boolean }) {
   const p = usePlanner();
   const carry = useCarry();
   const done = Boolean(t.completedAt);
-  const carried = carry?.drag?.item.id === t.id;
+  const carried = carry?.carriedId === t.id;
   const canCarry = !done && carry !== null;
   const item = { id: t.id, title: t.title };
 

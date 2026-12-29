@@ -4,7 +4,7 @@
  * them so both can be tested without a browser.
  */
 
-import type { Stroke } from "./types";
+import type { DayNote, Stroke } from "./types";
 
 /** The sheet's own width in drawing units; its height follows its shape on the page. */
 export const SHEET_W = 1000;
@@ -51,4 +51,30 @@ export function erase(strokes: readonly Stroke[], x: number, y: number, radius: 
     }
     return true;
   });
+}
+
+const written = new WeakMap<Stroke, string>();
+const writtenSheets = new WeakMap<readonly Stroke[], string>();
+
+function strokesJson(strokes: readonly Stroke[]): string {
+  const kept = writtenSheets.get(strokes);
+  if (kept !== undefined) return kept;
+  const parts = strokes.map((s) => {
+    let json = written.get(s);
+    if (json === undefined) written.set(s, (json = JSON.stringify(s)));
+    return json;
+  });
+  const json = `[${parts.join(",")}]`;
+  writtenSheets.set(strokes, json);
+  return json;
+}
+
+/**
+ * A sheet as the browser keeps it: `JSON.stringify({ note, unsent })`, with each stroke
+ * written out once. The sheet is kept on every letter typed and every stroke drawn, and a
+ * finished stroke never changes, so a full page must not be spelled out again each time.
+ */
+export function keptSheet(note: DayNote, unsent: boolean): string {
+  const { strokes, ...rest } = note;
+  return `{"note":${JSON.stringify(rest).slice(0, -1)},"strokes":${strokesJson(strokes)}},"unsent":${unsent}}`;
 }

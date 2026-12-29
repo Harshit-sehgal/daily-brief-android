@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, client } from "@/lib/api";
-import { addPoint, erase, SHEET_W, strokePath } from "@/lib/ink";
+import { addPoint, erase, keptSheet, SHEET_W, strokePath } from "@/lib/ink";
 import { usePlanner } from "@/lib/planner";
 import type { DayNote, Stroke } from "@/lib/types";
 
@@ -39,11 +39,21 @@ function readKept(day: string): { note: DayNote; unsent: boolean } | null {
 
 function writeKept(note: DayNote, unsent: boolean) {
   try {
-    window.localStorage.setItem(keep(note.day), JSON.stringify({ note, unsent }));
+    window.localStorage.setItem(keep(note.day), keptSheet(note, unsent));
   } catch {
     /* storage unavailable: the sheet still saves to the server */
   }
 }
+
+const Ink = memo(function Ink({ stroke: s }: { stroke: Stroke }) {
+  return <path className={`stroke stroke-${s.t}`} d={strokePath(s.p)} strokeWidth={WIDTH[s.t]} vectorEffect="non-scaling-stroke" />;
+});
+
+/** The strokes already on the sheet, one layer of them. A stroke in progress and a letter
+ *  typed above change none of these, so neither draws the page of ink again. */
+const Layer = memo(function Layer({ strokes, highlighter }: { strokes: readonly Stroke[]; highlighter: boolean }) {
+  return strokes.filter((s) => (s.t === "highlighter") === highlighter).map((s, i) => <Ink key={i} stroke={s} />);
+});
 
 export function DayNotes({ day }: { day: string }) {
   const p = usePlanner();
@@ -188,7 +198,6 @@ export function DayNotes({ day }: { day: string }) {
     if (held?.stroke) change({ ...latest.current, strokes: [...latest.current.strokes, held.stroke] });
   }
 
-  const strokes = live ? [...note.strokes, live] : note.strokes;
   const blank = note.strokes.length === 0 && !live;
 
   return (
@@ -215,9 +224,10 @@ export function DayNotes({ day }: { day: string }) {
         onPointerCancel={up}
       >
         {/* Highlighter goes down first, as it does on paper: under the ink, not over it. */}
-        {[...strokes.filter((s) => s.t === "highlighter"), ...strokes.filter((s) => s.t !== "highlighter")].map((s, i) => (
-          <path key={i} className={`stroke stroke-${s.t}`} d={strokePath(s.p)} strokeWidth={WIDTH[s.t]} vectorEffect="non-scaling-stroke" />
-        ))}
+        <Layer strokes={note.strokes} highlighter />
+        {live?.t === "highlighter" && <Ink stroke={live} />}
+        <Layer strokes={note.strokes} highlighter={false} />
+        {live && live.t !== "highlighter" && <Ink stroke={live} />}
         {blank && (
           <text className="sketch-hint" x={SHEET_W / 2} y={SHEET_H / 2} textAnchor="middle">
             Draw here

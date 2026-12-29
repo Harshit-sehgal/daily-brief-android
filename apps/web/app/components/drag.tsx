@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { longDate } from "@/lib/format";
 
@@ -18,24 +18,42 @@ import { longDate } from "@/lib/format";
  */
 
 export type Carried = { id: string; title: string };
-type Drag = { item: Carried; x: number; y: number; over: number | null; touch: boolean };
+type Place = { x: number; y: number };
 
-type Ctx = {
-  drag: Drag | null;
-  /** The day a drop or a "Place on…" choice last asked for, until its answer is on the page. */
-  placing: number | null;
+/*
+ * What a page may read about a carry comes in two parts, by how often it changes. A hand
+ * moves on every frame, a list has a row for every task, and each used to be drawn again
+ * for the other: one move redrew the whole inbox. Now a move only slides the slip, a new
+ * day under it redraws the days, and the rows hear only of a pick-up and a drop.
+ */
+type Carry = {
+  /** The task in the hand. */
+  carriedId: string | null;
   /** Starts watching a press for a carry. `fromControl` lets a row's own title button
    *  (a phone's tap target) start one; other controls inside a row never do. */
   begin: (e: React.PointerEvent, item: Carried, fromControl?: boolean) => void;
-  place: (taskId: string, day: number) => void;
   /** True for a moment after a drag ends, so the release is not also read as a tap. */
   justDropped: () => boolean;
 };
+type Target = {
+  carrying: boolean;
+  /** The day under the hand. */
+  over: number | null;
+  /** The day a drop or a "Place on…" choice last asked for, until its answer is on the page. */
+  placing: number | null;
+};
 
-const DragContext = createContext<Ctx | null>(null);
+const CarryContext = createContext<Carry | null>(null);
+const TargetContext = createContext<Target | null>(null);
 
-export function useCarry(): Ctx | null {
-  return useContext(DragContext);
+/** For a row that can be carried. */
+export function useCarry(): Carry | null {
+  return useContext(CarryContext);
+}
+
+/** For a day something can be dropped on. */
+export function useDropTarget(): Target | null {
+  return useContext(TargetContext);
 }
 
 const LONG_PRESS_MS = 380;
@@ -43,16 +61,28 @@ const EDGE = 96;
 
 /** Keeps the slip on screen at its own width: a finger's slip is centred over it, a
  *  mouse's sits to the right of the pointer until the edge pushes it back. */
-function ghostLeft(drag: Drag): number {
+function ghostLeft(x: number, touch: boolean): number {
   const half = 150;
-  if (drag.touch) return Math.min(Math.max(drag.x, half + 8), window.innerWidth - half - 8);
-  return Math.min(drag.x, window.innerWidth - 2 * half - 24);
+  if (touch) return Math.min(Math.max(x, half + 8), window.innerWidth - half - 8);
+  return Math.min(x, window.innerWidth - 2 * half - 24);
 }
 
 export function CarryToDay({ onPlace, children }: { onPlace: (taskId: string, day: number) => Promise<void> | void; children: React.ReactNode }) {
-  const [drag, setDrag] = useState<Drag | null>(null);
+  const [held, setHeld] = useState<{ item: Carried; touch: boolean } | null>(null);
+  const [over, setOver] = useState<number | null>(null);
   const [placing, setPlacing] = useState<number | null>(null);
   const lastDrop = useRef(0);
+  // Where the slip is. Written straight to the element: it changes on every frame of a
+  // carry, and nothing else on the page depends on it.
+  const slip = useRef<HTMLDivElement>(null);
+  const hand = useRef<Place & { touch: boolean }>({ x: 0, y: 0, touch: false });
+  const moveSlip = useCallback(() => {
+    if (!slip.current) return;
+    slip.current.style.left = `${ghostLeft(hand.current.x, hand.current.touch)}px`;
+    slip.current.style.top = `${hand.current.y}px`;
+  }, []);
+  // The slip has just been drawn for the first time: put it under the hand before it is seen.
+  useLayoutEffect(moveSlip, [held, moveSlip]);
   const onPlaceRef = useRef(onPlace);
   useEffect(() => {
     onPlaceRef.current = onPlace;
@@ -81,7 +111,11 @@ export function CarryToDay({ onPlace, children }: { onPlace: (taskId: string, da
         const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-drop-day]");
         over = el ? Number(el.dataset.dropDay) : null;
       };
-      const show = () => setDrag({ item, x, y, over, touch });
+      const show = () => {
+        hand.current = { x, y, touch };
+        moveSlip();
+        setOver(over); // the same day again is not a change, and draws nothing
+      };
       const scroll = () => {
         frame = requestAnimationFrame(() => {
           const bottom = window.innerHeight - EDGE - 40; // above a phone's bottom bar
@@ -98,6 +132,7 @@ export function CarryToDay({ onPlace, children }: { onPlace: (taskId: string, da
         active = true;
         document.body.classList.add("is-carrying");
         navigator.vibrate?.(12);
+        setHeld({ item, touch });
         hit();
         show();
         scroll();
@@ -137,7 +172,8 @@ export function CarryToDay({ onPlace, children }: { onPlace: (taskId: string, da
         document.body.classList.remove("is-carrying");
         if (!active) return;
         lastDrop.current = Date.now();
-        setDrag(null);
+        setHeld(null);
+        setOver(null);
         if (drop && over !== null) place(item.id, over);
       }
 
@@ -147,23 +183,30 @@ export function CarryToDay({ onPlace, children }: { onPlace: (taskId: string, da
       window.addEventListener("touchmove", holdPage, { passive: false });
       window.addEventListener("keydown", onKey);
     },
-    [place],
+    [place, moveSlip],
   );
 
   const justDropped = useCallback(() => Date.now() - lastDrop.current < 450, []);
 
+  const carriedId = held?.item.id ?? null;
+  const carry = useMemo(() => ({ carriedId, begin, justDropped }), [carriedId, begin, justDropped]);
+  const carrying = held !== null;
+  const target = useMemo(() => ({ carrying, over, placing }), [carrying, over, placing]);
+
   return (
-    <DragContext.Provider value={{ drag, placing, begin, place, justDropped }}>
-      {children}
-      {drag &&
-        createPortal(
-          // Under a finger the note rides above the fingertip, where it can be seen.
-          <div className={drag.touch ? "carry-ghost is-touch" : "carry-ghost"} style={{ left: ghostLeft(drag), top: drag.y }} aria-hidden="true">
-            <span className="carry-title">{drag.item.title}</span>
-            <span className="carry-hint">{drag.over !== null ? `Pencil it in on ${longDate(drag.over)}` : "Drop it on a day"}</span>
-          </div>,
-          document.body,
-        )}
-    </DragContext.Provider>
+    <CarryContext.Provider value={carry}>
+      <TargetContext.Provider value={target}>
+        {children}
+        {held &&
+          createPortal(
+            // Under a finger the note rides above the fingertip, where it can be seen.
+            <div ref={slip} className={held.touch ? "carry-ghost is-touch" : "carry-ghost"} aria-hidden="true">
+              <span className="carry-title">{held.item.title}</span>
+              <span className="carry-hint">{over !== null ? `Pencil it in on ${longDate(over)}` : "Drop it on a day"}</span>
+            </div>,
+            document.body,
+          )}
+      </TargetContext.Provider>
+    </CarryContext.Provider>
   );
 }
