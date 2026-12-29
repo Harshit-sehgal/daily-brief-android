@@ -625,23 +625,22 @@ private fun TaskParentField(
         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
     }
-    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+    OptionsDropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      optionCount = candidates.size + 1,
+    ) { index ->
+      // The first option is "No parent"; the tasks follow it.
+      val candidate = if (index == 0) null else candidates[index - 1]
       DropdownMenuItem(
-        text = { Text("No parent") },
+        text = {
+          Text(candidate?.title ?: "No parent", maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
         onClick = {
           expanded = false
-          onSelect(null)
+          onSelect(candidate)
         },
       )
-      candidates.forEach { candidate ->
-        DropdownMenuItem(
-          text = { Text(candidate.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-          onClick = {
-            expanded = false
-            onSelect(candidate)
-          },
-        )
-      }
     }
   }
 }

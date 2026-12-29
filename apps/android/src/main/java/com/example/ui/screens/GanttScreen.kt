@@ -1042,8 +1042,7 @@ fun GanttScreen(
           onDelete = { dependency -> viewModel.deletePlanDependency(dependency) },
           initialAddDraft = pendingDependencyDraft,
           addRequest = dependencyAddRequest,
-          modifier =
-            Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
+          modifier = Modifier.heightIn(max = 520.dp),
         )
       },
       confirmButton = {

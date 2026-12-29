@@ -8,12 +8,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -96,59 +97,67 @@ fun PlanDependencyManager(
     }
   }
 
-  Column(
+  // Lazy because a plan can hold thousands of relationships, and the list scrolls itself: the host
+  // bounds its height and must not wrap it in another vertical scroll.
+  LazyColumn(
     modifier = modifier.fillMaxWidth().testTag("dependency_manager"),
     verticalArrangement = Arrangement.spacedBy(Space.sm),
   ) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(Space.sm),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = "Dependencies",
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.SemiBold,
-          modifier = Modifier.semantics { heading() },
-        )
-        Text(
-          text = "A title-first relationship ledger; no timeline dragging required.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      OutlinedButton(
-        onClick = { editorTarget = AddEditorTarget },
-        enabled = !isBusy && options.size >= 2,
-        modifier =
-          Modifier.heightIn(min = MinimumTouchTarget)
-            .semantics { contentDescription = "Add task dependency" }
-            .testTag("dependency_add"),
+    item(key = "header") {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Space.sm),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Text("Add")
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = "Dependencies",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.semantics { heading() },
+          )
+          Text(
+            text = "A title-first relationship ledger; no timeline dragging required.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        OutlinedButton(
+          onClick = { editorTarget = AddEditorTarget },
+          enabled = !isBusy && options.size >= 2,
+          modifier =
+            Modifier.heightIn(min = MinimumTouchTarget)
+              .semantics { contentDescription = "Add task dependency" }
+              .testTag("dependency_add"),
+        ) {
+          Text("Add")
+        }
       }
     }
 
-    if (errors.isNotEmpty()) {
-      DependencyErrorPanel(errors)
+    if (errors.any { it.isNotBlank() }) {
+      item(key = "errors") { DependencyErrorPanel(errors) }
     }
 
     when {
       options.size < 2 ->
-        GuidancePanel(
-          title = "Two active tasks are required",
-          body = "Add or restore another task in this Plan before creating a relationship.",
-          tag = "dependency_unavailable",
-        )
+        item(key = "unavailable") {
+          GuidancePanel(
+            title = "Two active tasks are required",
+            body = "Add or restore another task in this Plan before creating a relationship.",
+            tag = "dependency_unavailable",
+          )
+        }
       rows.isEmpty() ->
-        GuidancePanel(
-          title = "No dependencies yet",
-          body = "Add one to define which task leads, which follows, and any lead or lag.",
-          tag = "dependency_empty",
-        )
+        item(key = "empty") {
+          GuidancePanel(
+            title = "No dependencies yet",
+            body = "Add one to define which task leads, which follows, and any lead or lag.",
+            tag = "dependency_empty",
+          )
+        }
       else ->
-        rows.forEach { row ->
+        items(rows, key = { "row_${it.dependency.id}" }) { row ->
           DependencyRow(
             row = row,
             enabled = !isBusy,
@@ -533,17 +542,20 @@ private fun DependencyChoiceField(
         Text(selectedLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
       }
     }
-    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-      options.forEach { (id, optionLabel) ->
-        DropdownMenuItem(
-          text = { Text(optionLabel, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-          onClick = {
-            expanded = false
-            onSelect(id)
-          },
-          modifier = Modifier.heightIn(min = MinimumTouchTarget),
-        )
-      }
+    OptionsDropdownMenu(
+      expanded = expanded,
+      onDismissRequest = { expanded = false },
+      optionCount = options.size,
+    ) { index ->
+      val (id, optionLabel) = options[index]
+      DropdownMenuItem(
+        text = { Text(optionLabel, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        onClick = {
+          expanded = false
+          onSelect(id)
+        },
+        modifier = Modifier.heightIn(min = MinimumTouchTarget),
+      )
     }
   }
 }
