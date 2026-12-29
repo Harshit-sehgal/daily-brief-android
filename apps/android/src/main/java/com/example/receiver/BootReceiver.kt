@@ -27,6 +27,7 @@ class BootReceiver : BroadcastReceiver() {
     val appContext = context.applicationContext
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
       try {
+        AlarmScheduler.beginReminderRepair(appContext)
         if (intent.action == Intent.ACTION_TIME_CHANGED ||
           intent.action == Intent.ACTION_TIMEZONE_CHANGED
         ) {

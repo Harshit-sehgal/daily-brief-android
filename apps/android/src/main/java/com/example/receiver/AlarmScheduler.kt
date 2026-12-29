@@ -1,17 +1,28 @@
 package com.example.receiver
 
+import android.annotation.SuppressLint
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
-import androidx.core.content.edit
 import com.example.data.model.BriefingEvent
 import com.example.data.plan.FocusSpec
 import java.util.Calendar
+import java.util.Date
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/** Everything a reminder pass is derived from, read together. */
+data class ReminderRequest(
+  val events: List<BriefingEvent>,
+  val leadMinutes: Int,
+  val enabled: Boolean,
+)
 
 /**
  * Alarm plumbing for the daily brief and per-event reminders.
@@ -21,7 +32,7 @@ import kotlinx.coroutines.withContext
  * from the receiver so it keeps firing beyond the first day.
  *
  * Every entry point suspends and does its work off the main thread: laying down
- * a horizon of reminders is a ledger read, one binder call per event and a
+ * a horizon of reminders is a ledger read, several binder calls per event and a
  * ledger write, which is far too much to run while the UI is drawing.
  */
 object AlarmScheduler {
@@ -32,6 +43,12 @@ object AlarmScheduler {
   private const val FOCUS_REQUEST_CODE = 104
   private const val REMINDER_LEDGER = "scheduled_event_reminders"
   private const val REMINDER_IDS = "event_ids"
+
+  /** One reminder pass at a time: the view model and the receivers share a process. */
+  private val reminderMutex = Mutex()
+
+  /** Guarded by [reminderMutex]. */
+  private val armedReminders = ArmedReminders()
 
   private fun alarmManager(context: Context) =
     context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
@@ -90,7 +107,7 @@ object AlarmScheduler {
     )
 
   /** Rolls the bounded reminder horizon forward even when the app stays closed. */
-  private fun scheduleReminderMaintenance(context: Context) {
+  private fun scheduleReminderMaintenance(context: Context, wanted: List<ReminderSpec>) {
     val manager = alarmManager(context) ?: return
     val pendingIntent =
       reminderMaintenanceIntent(
@@ -107,7 +124,11 @@ object AlarmScheduler {
         if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
       }
     try {
-      setInexact(manager, target.timeInMillis, pendingIntent)
+      setInexact(
+        manager,
+        EventReminderPolicy.maintenanceAt(target.timeInMillis, wanted),
+        pendingIntent,
+      )
     } catch (e: Exception) {
       Log.e(TAG, "Could not schedule reminder maintenance", e)
     }
@@ -127,8 +148,8 @@ object AlarmScheduler {
 
   private fun reminderIntent(
     context: Context,
-    event: BriefingEvent?,
     eventId: String,
+    title: String,
     startLabel: String,
     flags: Int,
   ): PendingIntent? {
@@ -144,88 +165,123 @@ object AlarmScheduler {
             .appendPath(eventId)
             .build()
         putExtra(BriefingAndReminderReceiver.EXTRA_EVENT_ID, eventId)
-        putExtra(BriefingAndReminderReceiver.EXTRA_EVENT_TITLE, event?.title.orEmpty())
+        putExtra(BriefingAndReminderReceiver.EXTRA_EVENT_TITLE, title)
         putExtra(BriefingAndReminderReceiver.EXTRA_EVENT_TIME, startLabel)
       }
     return PendingIntent.getBroadcast(context, EVENT_REMINDER_REQUEST_CODE, intent, flags)
   }
 
   /**
-   * Replaces every reminder with one derived from [events]. Cancelling first
-   * means edited or deleted events never fire a stale notification.
+   * Called first on every path that repairs alarms. Those paths go on to read the database and the
+   * calendar, which can fail or be cut short: by then the old memory is already distrusted, so any
+   * later pass is a rebuild, and tomorrow's maintenance is already armed.
+   */
+  suspend fun beginReminderRepair(context: Context) =
+    withContext(Dispatchers.IO) {
+      reminderMutex.withLock {
+        armedReminders.distrust()
+        scheduleReminderMaintenance(context, wanted = emptyList())
+      }
+    }
+
+  /**
+   * Makes the armed reminders match what [load] returns: edited or deleted events never fire a
+   * stale notification, and reminders that have not changed are left alone.
+   *
+   * [load] runs inside the lock. If callers read first and queued afterwards, one holding an older
+   * list could go last and undo a newer edit.
+   *
+   * Leaving a reminder alone is only safe while Android still holds it. Android drops an app's
+   * alarms when it reboots or is force-stopped, which also ends the process and with it this
+   * memory, so the first call in a process arms everything. [rebuild] asks for the same at any
+   * other time; every broadcast that restores or maintains alarms passes true.
    */
   suspend fun replaceEventReminders(
     context: Context,
-    previous: List<BriefingEvent>,
-    events: List<BriefingEvent>,
-    leadMinutes: Int,
-    enabled: Boolean,
+    rebuild: Boolean,
+    load: suspend () -> ReminderRequest,
   ) = withContext(Dispatchers.IO) {
-    // The durable ledger includes reminders that no longer have a database row,
-    // so source deletions and disabling reminders cannot leave stale alarms live.
-    val idsToCancel = scheduledReminderIds(context) + previous.map { it.id }
-    idsToCancel.forEach { cancelEventReminder(context, it, updateLedger = false) }
-    writeScheduledReminderIds(context, emptySet())
-    if (!enabled) {
-      cancelReminderMaintenance(context)
-      return@withContext
+    reminderMutex.withLock {
+      if (rebuild) armedReminders.distrust()
+      val request = load()
+      val manager = alarmManager(context) ?: return@withLock
+      val now = System.currentTimeMillis()
+      val wanted =
+        if (request.enabled) {
+          val clock = android.text.format.DateFormat.getTimeFormat(context)
+          EventReminderPolicy.wanted(request.events, request.leadMinutes, now) {
+            clock.format(Date(it))
+          }
+        } else {
+          emptyList()
+        }
+      if (request.enabled) scheduleReminderMaintenance(context, wanted)
+      else cancelReminderMaintenance(context)
+      armedReminders.apply(
+        AndroidReminderAlarms(manager, context),
+        wanted,
+        upcomingIds = request.events.mapTo(HashSet()) { it.id },
+        nowMs = now,
+        elapsedMs = SystemClock.elapsedRealtime(),
+      )
     }
-    scheduleReminderMaintenance(context)
-
-    val manager = alarmManager(context) ?: return@withContext
-    val now = System.currentTimeMillis()
-    val leadMs = leadMinutes.coerceIn(0, 24 * 60) * 60_000L
-    val scheduled = mutableSetOf<String>()
-
-    events.filterNot { it.isAllDay }.forEach { event ->
-      val triggerAt = event.startTime - leadMs
-      if (triggerAt <= now) return@forEach
-      val pendingIntent =
-        reminderIntent(
-          context,
-          event,
-          event.id,
-          formatClock(context, event.startTime),
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        ) ?: return@forEach
-      try {
-        setInexact(manager, triggerAt, pendingIntent)
-        scheduled += event.id
-      } catch (e: Exception) {
-        Log.e(TAG, "Could not schedule reminder for ${event.title}", e)
-      }
-    }
-    writeScheduledReminderIds(context, scheduled)
   }
 
   suspend fun cancelEventReminders(context: Context, events: List<BriefingEvent>) =
     withContext(Dispatchers.IO) {
-      val manager = alarmManager(context) ?: return@withContext
-      events.forEach { cancelEventReminder(manager, context, it.id) }
+      if (events.isEmpty()) return@withContext
+      reminderMutex.withLock {
+        val alarms = AndroidReminderAlarms(alarmManager(context) ?: return@withLock, context)
+        events.forEach { armedReminders.cancel(alarms, it.id) }
+      }
     }
 
   suspend fun cancelEventReminder(context: Context, eventId: String) =
-    withContext(Dispatchers.IO) { cancelEventReminder(context, eventId, updateLedger = true) }
-
-  private fun cancelEventReminder(context: Context, eventId: String, updateLedger: Boolean) {
-    alarmManager(context)?.let { cancelEventReminder(it, context, eventId) }
-    if (updateLedger) {
-      writeScheduledReminderIds(context, scheduledReminderIds(context) - eventId)
-    }
-  }
-
-  private fun cancelEventReminder(manager: AlarmManager, context: Context, eventId: String) {
-    reminderIntent(
-        context,
-        null,
-        eventId,
-        "",
-        PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-      )
-      ?.let {
-        manager.cancel(it)
-        it.cancel()
+    withContext(Dispatchers.IO) {
+      reminderMutex.withLock {
+        val alarms = AndroidReminderAlarms(alarmManager(context) ?: return@withLock, context)
+        armedReminders.cancel(alarms, eventId)
+        alarms.saveIds(alarms.savedIds() - eventId)
       }
+    }
+
+  private class AndroidReminderAlarms(
+    private val manager: AlarmManager,
+    private val context: Context,
+  ) : ReminderAlarms {
+    override fun savedIds() = scheduledReminderIds(context)
+
+    override fun saveIds(ids: Set<String>) = writeScheduledReminderIds(context, ids)
+
+    override fun set(spec: ReminderSpec) {
+      val pendingIntent =
+        reminderIntent(
+          context,
+          spec.eventId,
+          spec.title,
+          spec.timeLabel,
+          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+      setInexact(manager, spec.triggerAtMs, checkNotNull(pendingIntent))
+    }
+
+    override fun cancel(eventId: String) {
+      reminderIntent(
+          context,
+          eventId,
+          "",
+          "",
+          PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+        )
+        ?.let {
+          manager.cancel(it)
+          it.cancel()
+        }
+    }
+
+    override fun reportFailure(message: String, cause: Exception) {
+      Log.e(TAG, message, cause)
+    }
   }
 
   private fun scheduledReminderIds(context: Context): Set<String> =
@@ -235,11 +291,17 @@ object AlarmScheduler {
       ?.toSet()
       .orEmpty()
 
-  private fun writeScheduledReminderIds(context: Context, ids: Set<String>) {
+  /**
+   * Waits for the disk: an alarm outlives this process, so its ledger entry has to as well. Uses
+   * the platform editor because the ktx helper drops the answer.
+   */
+  @SuppressLint("ApplySharedPref", "UseKtx")
+  private fun writeScheduledReminderIds(context: Context, ids: Set<String>): Boolean =
     context
       .getSharedPreferences(REMINDER_LEDGER, Context.MODE_PRIVATE)
-      .edit { putStringSet(REMINDER_IDS, ids.toSet()) }
-  }
+      .edit()
+      .putStringSet(REMINDER_IDS, ids.toSet())
+      .commit()
 
   /** One focus session at a time: starting one replaces any that is armed. */
   suspend fun scheduleFocus(
@@ -290,8 +352,4 @@ object AlarmScheduler {
   private fun setInexact(manager: AlarmManager, triggerAtMs: Long, pendingIntent: PendingIntent) {
     manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pendingIntent)
   }
-
-  /** Formatted with the user's own 12/24-hour preference. */
-  private fun formatClock(context: Context, timeMs: Long): String =
-    android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(timeMs))
 }
