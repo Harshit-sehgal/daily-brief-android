@@ -34,7 +34,7 @@ try {
   const cookie = (await context.cookies(apiBase))
     .map((c) => `${c.name}=${c.value}`)
     .join("; ");
-  const csrf = await page.evaluate(() => sessionStorage.getItem("dailybrief.csrf"));
+  const csrf = await page.evaluate(() => localStorage.getItem("dailybrief.csrf"));
   assert.ok(csrf, "browser session carried no CSRF token");
   const scheduleResponse = await fetch(`${apiBase}/v1/settings/planning`, {
     headers: { Cookie: cookie },
@@ -58,6 +58,15 @@ try {
   await inbox.fill("Browser acceptance task");
   await page.getByRole("button", { name: "Capture" }).click();
   await page.getByText("Browser acceptance task").waitFor();
+
+  // The notebook opened again in a new tab, as after closing it, can still be written in.
+  const reopened = await context.newPage();
+  await reopened.goto(`${webBase}/`, { waitUntil: "networkidle" });
+  const saved = reopened.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/v1/tasks"));
+  await reopened.getByRole("textbox", { name: "Inbox task title" }).fill("Written after reopening");
+  await reopened.getByRole("button", { name: "Capture" }).click();
+  assert.equal((await saved).status(), 200, "a reopened notebook could not save a jot");
+  await reopened.close();
 
   // The settings changed behind the page's back; reload so the plan uses them.
   // Wait for the page to settle: the notebook paints last visit's pages at once and the

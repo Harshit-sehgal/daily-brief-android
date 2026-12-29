@@ -52,12 +52,28 @@ export function saveSession(s: BrowserSessionResponse) {
   // credential that is valid for seven days in script-readable storage.
   window.localStorage.removeItem("dailybrief.token");
   window.localStorage.setItem(WORKSPACE_KEY, s.workspaceId);
-  window.sessionStorage.setItem(CSRF_KEY, s.csrfToken);
+  window.localStorage.setItem(CSRF_KEY, s.csrfToken);
+}
+
+/**
+ * The token every write must carry beside the session cookie. It lives as long as that cookie
+ * and for the whole browser, not for one tab: kept per tab, a notebook closed and opened again
+ * was still signed in and could read, and had every jot, tick and plan refused. It signs nobody
+ * in without the cookie, which no script can read.
+ */
+function csrfToken(): string | null {
+  const kept = window.localStorage.getItem(CSRF_KEY);
+  if (kept) return kept;
+  // A tab open since before the token moved still holds the only copy: share it.
+  const ofThisTab = window.sessionStorage.getItem(CSRF_KEY);
+  if (ofThisTab) window.localStorage.setItem(CSRF_KEY, ofThisTab);
+  return ofThisTab;
 }
 
 export function clearSession() {
   window.localStorage.removeItem("dailybrief.token");
   window.localStorage.removeItem(WORKSPACE_KEY);
+  window.localStorage.removeItem(CSRF_KEY);
   window.sessionStorage.removeItem(CSRF_KEY);
 }
 
@@ -99,7 +115,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.body) headers["Content-Type"] = "application/json";
   const method = (init?.method ?? "GET").toUpperCase();
   if (typeof window !== "undefined" && !["GET", "HEAD", "OPTIONS"].includes(method)) {
-    const csrf = window.sessionStorage.getItem(CSRF_KEY);
+    const csrf = csrfToken();
     if (csrf) headers["X-DailyBrief-CSRF"] = csrf;
   }
   const res = await fetch(`${API_BASE}${path}`, { ...init, headers, credentials: "include" });

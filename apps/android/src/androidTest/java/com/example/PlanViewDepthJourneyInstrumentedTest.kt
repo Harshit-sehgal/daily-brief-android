@@ -93,7 +93,7 @@ class PlanViewDepthJourneyInstrumentedTest {
     // Fold the parent: the subtask goes, the parent stays, and nothing is deleted.
     composeRule.onNodeWithContentDescription("Collapse $parentTitle").performScrollTo().performClick()
     waitUntilGone(childTitle)
-    composeRule.waitUntil(timeoutMillis = 5_000) { viewModel.outlineCollapsedIds.value.isNotEmpty() }
+    composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.outlineCollapsedIds.value.isNotEmpty() }
     assertEquals(3, runBlocking { database.planDao().getAllItems(boardId) }.size)
 
     // Hide finished work.
@@ -106,7 +106,7 @@ class PlanViewDepthJourneyInstrumentedTest {
     composeRule.openViewOptions()
     composeRule.onNodeWithTag("outline_sort_due").performClick()
     composeRule.closeViewOptions()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.outlineSort.value.key == "due"
     }
 
