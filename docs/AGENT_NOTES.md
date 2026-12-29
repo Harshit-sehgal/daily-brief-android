@@ -136,7 +136,8 @@ baselines, scenarios, portfolio rollups, journal + Undo.
 - Room schema changes need a version bump + Migration + exported schema update
   (`apps/android/schemas/`); plan-scoped tables cascade from their board.
 - Secrets never touch Room (`SECRET_SETTING_KEYS` → `SecretStore`).
-- One schedule lane: `BriefingRepository.SCHEDULE_MUTEX` serializes sync/mutations.
+- One schedule lane: `BriefingRepository.SCHEDULE_LANE` serializes sync commits/mutations;
+  the fetch runs outside it, and edits `touch(id)` so its commit leaves them alone.
 - Deletes fail closed; Undo is compare-and-set; undo windows owned by
   `UndoWindowPolicy` (default 5 min, never the shortest on malformed storage).
 - UI conventions: 2-space indent, ~100 cols, trailing commas; four radii

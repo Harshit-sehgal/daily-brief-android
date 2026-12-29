@@ -39,4 +39,20 @@ class DeviceCalendarIdTest {
     assertNull(DeviceCalendarSync.providerEventId("device_"))
     assertNull(DeviceCalendarSync.providerEventId("device_not-a-number_1700000000000"))
   }
+
+  @Test
+  fun `an entry is the same one before and after it starts repeating`() {
+    val single = DeviceCalendarSync.localId(42L, rawBegin = 1L, recurring = false)
+    val monday = DeviceCalendarSync.localId(42L, rawBegin = 1L, recurring = true)
+    val tuesday = DeviceCalendarSync.localId(42L, rawBegin = 2L, recurring = true)
+    val other = DeviceCalendarSync.localId(420L, rawBegin = 1L, recurring = false)
+
+    assertEquals(true, DeviceCalendarSync.sameEntry(single, monday))
+    assertEquals(true, DeviceCalendarSync.sameEntry(monday, single))
+    assertEquals(true, DeviceCalendarSync.sameEntry(monday, monday))
+    assertEquals(false, DeviceCalendarSync.sameEntry(monday, tuesday))
+    assertEquals(false, DeviceCalendarSync.sameEntry(single, other))
+    assertEquals(true, DeviceCalendarSync.sameEntry("notion_a", "notion_a"))
+    assertEquals(false, DeviceCalendarSync.sameEntry("notion_a", "notion_b"))
+  }
 }

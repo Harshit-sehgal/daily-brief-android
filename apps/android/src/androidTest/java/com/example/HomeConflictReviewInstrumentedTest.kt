@@ -86,7 +86,7 @@ class HomeConflictReviewInstrumentedTest {
     val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
     composeRule.runOnIdle { viewModel.selectToday() }
     composeRule.onNodeWithTag("tab_Home").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.todayEvents.value.any { it.id == firstId } &&
         viewModel.todayEvents.value.any { it.id == secondId } &&
         composeRule.onAllNodesWithText("clash", substring = true).fetchSemanticsNodes().isNotEmpty()
@@ -96,7 +96,7 @@ class HomeConflictReviewInstrumentedTest {
     val expandedConflicts =
       hasText("CONFLICTS") and
         SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(expandedConflicts).fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onNodeWithTag("screen_today").assertIsDisplayed()

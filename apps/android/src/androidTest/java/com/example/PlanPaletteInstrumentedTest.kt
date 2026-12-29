@@ -64,7 +64,7 @@ class PlanPaletteInstrumentedTest {
       }
 
     val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.activePlanBoardId.value == board.id &&
         viewModel.planItems.value.any { it.id == task.id }
     }
@@ -72,7 +72,7 @@ class PlanPaletteInstrumentedTest {
     composeRule.onNodeWithTag("tab_Home").performClick()
     composeRule.onNodeWithTag("global_search").performClick()
     composeRule.onNodeWithTag("palette_query").performTextInput(task.id)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
     }
 

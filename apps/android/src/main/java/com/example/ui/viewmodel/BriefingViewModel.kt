@@ -294,9 +294,13 @@ private data class PlanHealthInputs(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class BriefingViewModel(application: Application, private val savedStateHandle: SavedStateHandle) :
-  AndroidViewModel(application) {
-  private val repository = BriefingRepository(application)
+class BriefingViewModel
+@JvmOverloads // The default factory looks for exactly (Application, SavedStateHandle).
+constructor(
+  application: Application,
+  private val savedStateHandle: SavedStateHandle,
+  private val repository: BriefingRepository = BriefingRepository(application),
+) : AndroidViewModel(application) {
   private val planRepository = PlanRepository(application)
   private val appContext = application.applicationContext
 
@@ -358,6 +362,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   /** One foreground schedule lane keeps sync, edits, alarms and cache refreshes ordered. */
   private val scheduleActionMutex = Mutex()
+  /** Queues sync requests behind each other. An edit never takes it, so it never waits for one. */
+  private val syncRequestMutex = Mutex()
   private val workspacePreferencesMutex = Mutex()
   private var briefJob: Job? = null
 
@@ -2570,7 +2576,7 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
 
   fun sync(announce: Boolean = true) {
     viewModelScope.launch {
-      scheduleActionMutex.withLock {
+      syncRequestMutex.withLock {
         _isSyncing.value = true
         try {
           val now = System.currentTimeMillis()
@@ -2578,13 +2584,19 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
             repository.syncSchedules(
               ScheduleAnalysis.startOfDayOffset(now, -SYNC_DAYS_BACK),
               ScheduleAnalysis.startOfDayOffset(now, SYNC_DAYS_FORWARD),
+              commitLane = scheduleActionMutex,
             )
           appContext.sendBroadcast(Intent(TodayWidgetProvider.ACTION_REFRESH).setPackage(appContext.packageName))
           _needsCalendarPermission.value = outcome.calendarPermissionMissing
 
-          AlarmScheduler.cancelEventReminders(appContext, outcome.removedEvents)
-          refreshAllReminders()
+          scheduleActionMutex.withLock {
+            AlarmScheduler.cancelEventReminders(appContext, outcome.removedEvents)
+            refreshAllReminders()
+          }
           loadCachedBrief(_selectedDay.value)
+
+          // Whoever changed the connection has a sync queued that will report on it.
+          if (outcome.superseded) return@withLock
 
           _syncProblem.value =
             when {
@@ -2722,6 +2734,8 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
     }
     if (newStartMs == event.startTime && newEndMs == event.endTime) return
     viewModelScope.launch {
+      // Emitted after the lock is released, for the same reason as in deleteEventById.
+      var undo: UiMessage? = null
       scheduleActionMutex.withLock {
         try {
           val expectedStored =
@@ -2737,20 +2751,20 @@ class BriefingViewModel(application: Application, private val savedStateHandle: 
           } catch (e: Exception) {
             message("Event moved, but reminders could not be refreshed")
           }
-          _messages.emit(
+          undo =
             UiMessage(
               text = "Moved \"${event.title}\"",
               actionLabel = "Undo",
               undoEvent = event,
               undoExpectedEvent = expectedStored,
             )
-          )
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
           message("Couldn't move the event — nothing was changed")
         }
       }
+      undo?.let { _messages.emit(it) }
     }
   }
 

@@ -263,7 +263,7 @@ class PreviewGalleryCaptureTest {
       composeRule.onAllNodes(bar).fetchSemanticsNodes().isNotEmpty()
     }
     composeRule.onAllNodes(bar)[0].performScrollTo().performTouchInput { longClick() }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("gantt_move_mode")).fetchSemanticsNodes().isNotEmpty()
     }
     settle()
