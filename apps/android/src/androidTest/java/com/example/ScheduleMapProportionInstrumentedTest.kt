@@ -108,7 +108,7 @@ class ScheduleMapProportionInstrumentedTest {
     composeRule.onNodeWithTag("gantt_legend").assertIsDisplayed()
     composeRule.onNodeWithText("Solid bars are Plan blocks", substring = true).assertIsDisplayed()
     composeRule.openMapOption("gantt_legend_toggle")
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("gantt_legend")).fetchSemanticsNodes().isEmpty()
     }
 

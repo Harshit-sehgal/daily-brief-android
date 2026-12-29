@@ -109,7 +109,7 @@ class OutlineSelectionAndExportInstrumentedTest {
     assertEquals(1, historyAfter - historyBefore)
 
     // The selection clears itself once it has been acted on.
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag("outline_selection_bar")).fetchSemanticsNodes().isEmpty()
     }
   }

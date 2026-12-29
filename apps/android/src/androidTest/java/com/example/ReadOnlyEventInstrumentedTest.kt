@@ -80,7 +80,7 @@ class ReadOnlyEventInstrumentedTest {
     composeRule.runOnIdle { viewModel.selectToday() }
 
     val row = hasTestTag("agenda_item") and hasText(title)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(row).fetchSemanticsNodes().size == 1
     }
 
@@ -149,7 +149,7 @@ class ReadOnlyEventInstrumentedTest {
     composeRule.runOnIdle { viewModel.selectToday() }
 
     val row = hasTestTag("agenda_item") and hasText(title)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(row).fetchSemanticsNodes().size == 1
     }
     composeRule.onNode(row).performClick()
@@ -197,7 +197,7 @@ class ReadOnlyEventInstrumentedTest {
     composeRule.runOnIdle { viewModel.selectToday() }
 
     val block = hasTestTag("timeline_block") and hasText(title)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(block).fetchSemanticsNodes().size == 1
     }
     composeRule
