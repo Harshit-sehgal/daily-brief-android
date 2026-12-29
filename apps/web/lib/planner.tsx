@@ -27,6 +27,7 @@ import { addDays, startOfDay, weekStart } from "./format";
 import { findClashes } from "./day-layout";
 import { weeklyWindows } from "./working-schedule";
 import type { Jot } from "./jot";
+import { crossOut, refused, sendJot, withUnsent } from "./outbox";
 import type {
   BaselineComparison,
   BaselineSnapshot,
@@ -88,6 +89,7 @@ export type Tool = "pen" | "pencil" | "highlighter" | "eraser";
 
 const SYNC_EVERY_MS = 10 * 60_000;
 const DRIVE_SETTLE_MS = 12_000;
+const RESEND_EVERY_MS = 15_000;
 
 /** Where the proposal on the desk came from: a whole-week or whole-day plan, or one
  *  task dropped on one day — which is answered in that day, not at the top of the page. */
@@ -216,25 +218,39 @@ function usePlannerState() {
     }
   }, [workspaceId]);
 
-  /** Jots written while offline, sent in the order they were written. */
-  const flushOutbox = useCallback(async () => {
-    const queue = loadOutbox();
-    if (queue.length === 0) return;
-    let sent = 0;
-    for (const item of queue) {
-      try {
-        if (item.projectId) await client.addProjectTask(item.projectId, item.task);
-        else await client.addTask(item.task);
-        sent += 1;
-      } catch (e) {
-        // Still offline: keep the rest. Refused by the server: drop it, or it blocks the queue for good.
-        if (!(e instanceof ApiError)) break;
-        sent += 1;
+  /** Jots still waiting, sent in the order they were written. One pass at a time. */
+  const flushing = useRef<Promise<void> | null>(null);
+  const flushOutbox = useCallback(() => {
+    // A jot whose first sending is still under way is not sent beside itself.
+    const waitingNow = () => loadOutbox().filter((w) => !saving.current.has(w.task.id));
+    const flush = async () => {
+      for (const item of waitingNow()) {
+        try {
+          await sendJot(item);
+        } catch (e) {
+          // No server to be had: keep the rest. Refused by it: drop it, or it blocks the queue for good.
+          if (!refused(e)) break;
+        }
+        crossOut(item.task.id);
       }
-    }
-    saveOutbox(queue.slice(sent));
-    setWaiting(queue.length - sent);
+      setWaiting(waitingNow().length);
+    };
+    return (flushing.current ??= flush().finally(() => {
+      flushing.current = null;
+    }));
   }, []);
+
+  // A link that went silent comes back without the browser saying "online", so what is
+  // waiting is tried again for as long as it waits.
+  useEffect(() => {
+    if (status !== "signed-in" || waiting === 0) return;
+    const id = window.setInterval(() => {
+      flushOutbox()
+        .then(() => (loadOutbox().length === 0 ? refresh() : undefined))
+        .catch(() => {});
+    }, RESEND_EVERY_MS);
+    return () => window.clearInterval(id);
+  }, [status, waiting, flushOutbox, refresh]);
 
   useEffect(() => {
     if (status !== "signed-in" || !workspaceId) return;
@@ -243,13 +259,7 @@ function usePlannerState() {
     const kept: Snapshot | null = loadSnapshot(workspaceId);
     if (kept) {
       setProjects((v) => v ?? kept.projects);
-      // Jots still waiting to be sent are part of the page: reopening the notebook
-      // offline must show them, or they would look lost.
-      const inboxId = kept.projects.find((x) => x.isDefault)?.id ?? "b1";
-      const unsent = loadOutbox()
-        .filter((w) => !kept.tasks.some((t) => t.id === w.task.id))
-        .map((w) => ({ ...w.task, boardId: w.projectId ?? inboxId }));
-      setTasks((v) => v ?? [...unsent, ...kept.tasks]);
+      setTasks((v) => v ?? withUnsent(kept.tasks));
       setToday((v) => v ?? kept.today);
       setSchedule((v) => v ?? kept.schedule);
       setPortfolio((v) => v ?? kept.portfolio);
@@ -642,29 +652,30 @@ function usePlannerState() {
           effortMinutes: j.effortMinutes,
           dueAt: j.dueAt,
         };
-        return { projectId: j.project?.id ?? null, task };
+        return { projectId: j.project?.id ?? null, task, inboxId };
       });
       setError(null);
       setTasks((list) => [...written.map((w) => ({ ...w.task, boardId: w.projectId ?? inboxId })), ...(list ?? [])]);
+      // Kept before it is sent: a link can go silent without failing, and a notebook closed
+      // while it waits must not take the jot with it.
+      saveOutbox([...loadOutbox(), ...written]);
       const send = async () => {
-        const unsent: typeof written = [];
         for (const w of written) {
           try {
-            if (w.projectId) await client.addProjectTask(w.projectId, w.task);
-            else await client.addTask(w.task);
+            await sendJot(w);
           } catch (e) {
-            if (e instanceof ApiError) {
-              setTasks((list) => list?.filter((t) => t.id !== w.task.id) ?? list);
-              setError(`“${w.task.title}” was not saved: ${e.message}`);
-            } else unsent.push(w);
+            if (!refused(e)) {
+              // No signal, or nobody behind it: this one and the rest stay in the outbox.
+              setWaiting(loadOutbox().length);
+              if (e instanceof ApiError) setError(`“${w.task.title}” is kept here and will be sent later: ${e.message}`);
+              return false;
+            }
+            setTasks((list) => list?.filter((t) => t.id !== w.task.id) ?? list);
+            setError(`“${w.task.title}” was not saved: ${e.message}`);
           }
+          crossOut(w.task.id);
         }
-        if (unsent.length > 0) {
-          const queue = [...loadOutbox(), ...unsent];
-          saveOutbox(queue);
-          setWaiting(queue.length);
-        }
-        return unsent.length === 0;
+        return true;
       };
       const sent = send();
       const landed = sent.then(() => undefined);

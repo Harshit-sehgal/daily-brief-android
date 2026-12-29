@@ -2,8 +2,8 @@
  * What the notebook keeps in the browser so it opens at once and survives a lost signal.
  *
  * The snapshot is the last set of pages the server sent: shown immediately on the next
- * visit and replaced when the network answers. The outbox holds jots written while
- * offline, in order, until they can be sent. Neither is a second source of truth — the
+ * visit and replaced when the network answers. The outbox holds every jot, in order, from
+ * the moment it is written until the server has answered for it. Neither is a second source of truth — the
  * server is — and both fail silently, because a private window with no storage should
  * still be a working notebook.
  */
@@ -24,6 +24,8 @@ export interface Snapshot {
 export interface OutboxItem {
   projectId: string | null;
   task: Task;
+  /** The board the inbox is drawn from, for a jot that names no project. */
+  inboxId?: string;
 }
 
 const SNAPSHOT_KEY = "dailybrief.snapshot";
@@ -63,6 +65,17 @@ export function loadOutbox(): OutboxItem[] {
 
 export function saveOutbox(items: OutboxItem[]) {
   write(OUTBOX_KEY, items.length > 0 ? items : null);
+}
+
+/**
+ * A list of tasks with the jots still waiting on top: those are part of the page, and a page
+ * without them would look as if they were lost.
+ */
+export function withUnsent(tasks: Task[]): Task[] {
+  const unsent = loadOutbox()
+    .filter((w) => !tasks.some((t) => t.id === w.task.id))
+    .map((w) => ({ ...w.task, boardId: w.projectId ?? w.inboxId ?? "b1" }));
+  return unsent.length > 0 ? [...unsent, ...tasks] : tasks;
 }
 
 /**
