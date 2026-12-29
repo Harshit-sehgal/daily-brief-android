@@ -178,7 +178,7 @@ function WeekStrip({ day, onChoose }: { day: number; onChoose: (d: number) => vo
             }`}
             onClick={() => onChoose(d)}
           >
-            <span className="ws-letter" aria-hidden="true">{new Date(d).toLocaleDateString([], { weekday: "narrow" })}</span>
+            <span className="ws-letter" aria-hidden="true">{weekday(d, "narrow")}</span>
             <span className="ws-num" aria-hidden="true">
               {new Date(d).getDate()}
               {r.isToday && <Circled />}

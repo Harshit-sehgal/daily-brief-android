@@ -88,7 +88,7 @@ function Projects() {
                 <th scope="col" className="col-week">
                   <span className="week-axis" aria-hidden="true">
                     {p.thisWeek.days.map((d) => (
-                      <span key={d} className={d === p.todayStart ? "is-today" : undefined}>{new Date(d).toLocaleDateString([], { weekday: "narrow" })}</span>
+                      <span key={d} className={d === p.todayStart ? "is-today" : undefined}>{weekday(d, "narrow")}</span>
                     ))}
                   </span>
                   <span className="vh">This week</span>

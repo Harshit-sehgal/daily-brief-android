@@ -44,32 +44,51 @@ export function hm(minutes: number): string {
   return m % 60 === 0 ? `${h}h` : `${h}h ${m % 60}m`;
 }
 
-/** 24-hour wall clock, so a column of times lines up and never reads "12:00 AM". */
-export function clock(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+/*
+ * `toLocaleDateString` builds a whole formatter on every call, and that was most of the
+ * cost of drawing a long list: two dates a row, on every row, on every change. Each kind
+ * of date keeps one formatter instead. A kept formatter would also keep the time zone it
+ * was made in, and print a traveller's times in the zone they left; so it always formats
+ * in UTC, and is handed the reader's local date and time (which `Date` reads in the zone
+ * of the moment) as if they were UTC.
+ */
+const kept = new Map<string, Intl.DateTimeFormat>();
+
+function formatter(kind: string, options: Intl.DateTimeFormatOptions, locale?: string): Intl.DateTimeFormat {
+  const key = `${kind} ${locale ?? ""}`;
+  let f = kept.get(key);
+  if (!f) kept.set(key, (f = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" })));
+  return f;
 }
 
-export function weekday(ms: number, style: "long" | "short" = "long"): string {
-  return new Date(ms).toLocaleDateString([], { weekday: style });
+function localAsUtc(ms: number): number {
+  const d = new Date(ms);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
+}
+
+/** 24-hour wall clock, so a column of times lines up and never reads "12:00 AM". */
+export function clock(ms: number): string {
+  return formatter("clock", { hour: "2-digit", minute: "2-digit", hour12: false }).format(localAsUtc(ms));
+}
+
+export function weekday(ms: number, style: "long" | "short" | "narrow" = "long"): string {
+  return formatter(`weekday ${style}`, { weekday: style }).format(localAsUtc(ms));
 }
 
 /** "Saturday, 3 October" */
 export function longDate(ms: number): string {
-  return new Date(ms).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  return formatter("long date", { weekday: "long", day: "numeric", month: "long" }).format(localAsUtc(ms));
 }
 
 /** "3 Oct" */
 export function shortDate(ms: number): string {
-  return new Date(ms).toLocaleDateString([], { day: "numeric", month: "short" });
+  return formatter("short date", { day: "numeric", month: "short" }).format(localAsUtc(ms));
 }
 
 /** "28 September – 4 October" (or "5–11 October" inside one month), in the reader's
  *  own date order — formatRange knows whether that is "5–11 October" or "October 5–11". */
 export function weekRange(start: number, locale?: string, month: "long" | "short" = "long"): string {
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month }).formatRange(
-    new Date(start),
-    new Date(addDays(start, 6)),
-  );
+  return formatter(`range ${month}`, { day: "numeric", month }, locale).formatRange(localAsUtc(start), localAsUtc(addDays(start, 6)));
 }
 
 /** "1 block", "3 blocks". Pass the plural when adding an s is wrong. */
