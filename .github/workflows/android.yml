@@ -176,7 +176,12 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          script: ./gradlew --no-daemon --stacktrace connectedDebugAndroidTest
+          # The on-screen keyboard opened at its own pace, over whatever a test had just scrolled
+          # to. Text goes in through a hardware keyboard instead, so nothing covers the app.
+          enable-hw-keyboard: true
+          script: |
+            adb shell settings put secure show_ime_with_hard_keyboard 0
+            ./gradlew --no-daemon --stacktrace connectedDebugAndroidTest
 
       - name: Upload instrumentation evidence
         if: always()

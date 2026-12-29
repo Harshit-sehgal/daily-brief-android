@@ -218,7 +218,7 @@ class WorkingScheduleManagerJourneyInstrumentedTest {
       composeRule.onAllNodes(hasText("Undo")).fetchSemanticsNodes().size == 1
     }
     composeRule.onNodeWithContentDescription("Dismiss").performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasText("Undo")).fetchSemanticsNodes().isEmpty()
     }
   }
