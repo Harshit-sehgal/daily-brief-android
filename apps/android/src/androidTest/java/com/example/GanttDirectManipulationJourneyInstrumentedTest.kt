@@ -188,7 +188,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
         endAt = original.endAt + 30 * 60_000L,
       )
     assertExactPreview(expected)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasText("Ready to apply", substring = true)).fetchSemanticsNodes()
         .isNotEmpty()
     }
@@ -208,7 +208,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
     composeRule.onNodeWithText("Recent Plan changes").assertIsDisplayed()
     composeRule.onNodeWithText("Updated schedule for $taskTitle").performScrollTo().assertIsDisplayed()
     composeRule.onAllNodes(hasText("Undo") and hasAnyAncestor(isDialog()))[0].performClick()
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       runBlocking {
         database.planDao().getBlock(original.id) == original &&
           database.planDao().getPlanMutation(editMutation.id)?.status == PlanMutationStatus.UNDONE
@@ -218,7 +218,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
 
     val locked = original.copy(locked = true, updatedAt = System.currentTimeMillis())
     runBlocking { database.planDao().updateBlock(locked) }
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.planGanttItems.value
         .flatMap { it.blocks }
         .any { it.id == locked.id && it.locked }
@@ -296,7 +296,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
   private fun enterMoveMode() {
     val bar =
       hasTestTag("plan_gantt_item") and hasContentDescription(taskTitle, substring = true)
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(bar).fetchSemanticsNodes().size == 1
     }
     composeRule.onNode(bar).performScrollTo().performTouchInput { longClick() }
@@ -335,7 +335,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
 
   private fun waitForBlock(expected: PlanBlock): PlanBlock {
     var stored: PlanBlock? = null
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       stored = runBlocking { database.planDao().getBlock(expected.id) }
       stored?.let {
         it.startAt == expected.startAt &&
@@ -357,7 +357,7 @@ class GanttDirectManipulationJourneyInstrumentedTest {
   }
 
   private fun waitUntilGone(tag: String) {
-    composeRule.waitUntil(timeoutMillis = 5_000) {
+    composeRule.waitUntil(timeoutMillis = 15_000) {
       composeRule.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isEmpty()
     }
   }

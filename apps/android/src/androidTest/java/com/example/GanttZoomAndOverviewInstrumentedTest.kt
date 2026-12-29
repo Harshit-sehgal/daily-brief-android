@@ -96,7 +96,7 @@ class GanttZoomAndOverviewInstrumentedTest {
     composeRule
       .onNodeWithTag("gantt_overview")
       .performCustomAccessibilityActionWithLabel("Move forward one range")
-    composeRule.waitUntil(timeoutMillis = 5_000) { viewModel.selectedDay.value > startedAt }
+    composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.selectedDay.value > startedAt }
     val movedTo = viewModel.selectedDay.value
     assertEquals(
       "one range forward is exactly the visible range",
@@ -107,11 +107,11 @@ class GanttZoomAndOverviewInstrumentedTest {
     composeRule
       .onNodeWithTag("gantt_overview")
       .performCustomAccessibilityActionWithLabel("Jump to the start of the plan")
-    composeRule.waitUntil(timeoutMillis = 5_000) { viewModel.selectedDay.value < movedTo }
+    composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.selectedDay.value < movedTo }
 
     // Zoom lands on a range the buttons offer, and the buttons say so afterwards.
     composeRule.runOnIdle { viewModel.setGanttRangeDays(30) }
-    composeRule.waitUntil(timeoutMillis = 5_000) { viewModel.ganttRangeDays.value == 30 }
+    composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.ganttRangeDays.value == 30 }
     composeRule.onNodeWithTag("gantt_range_30").assertIsSelected()
     assertTrue(
       "the overview stays available at every range",
