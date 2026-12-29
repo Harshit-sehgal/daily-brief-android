@@ -141,6 +141,22 @@ object WorkingCalendar {
     startInclusive: Long,
     endExclusive: Long,
     busy: List<WorkingInterval>,
+  ): List<WorkingInterval> =
+    freeWithin(
+      workingIntervals(spec, startInclusive, endExclusive),
+      spec,
+      startInclusive,
+      endExclusive,
+      busy,
+    )
+
+  /** [freeIntervals] for a caller that already holds this range's [workingIntervals]. */
+  internal fun freeWithin(
+    working: List<WorkingInterval>,
+    spec: WorkingCalendarSpec,
+    startInclusive: Long,
+    endExclusive: Long,
+    busy: List<WorkingInterval>,
   ): List<WorkingInterval> {
     val bufferMs = spec.bufferMinutes * MILLIS_PER_MINUTE
     val blocked =
@@ -151,9 +167,39 @@ object WorkingCalendar {
           if (end > start) WorkingInterval(start, end) else null
         }
       )
-    return workingIntervals(spec, startInclusive, endExclusive).flatMap { window ->
-      subtract(window, blocked)
+    return working.flatMap { window -> subtract(window, blocked) }
+  }
+
+  /**
+   * True when no working window near this range outlasts its own local day.
+   *
+   * Then `workingIntervals(spec, a, b)` for any `a..b` inside the range is the same as cutting
+   * `a..b` out of the whole range's intervals, so one calendar walk can answer for all of them.
+   * It is false only around zone changes that repeat midnight or skip a date. The day before the
+   * range counts too: clocks going back can return an instant inside the range to that date.
+   */
+  internal fun windowsStayInTheirDay(
+    spec: WorkingCalendarSpec,
+    startInclusive: Long,
+    endExclusive: Long,
+  ): Boolean {
+    val zone = TimeZone.of(spec.zoneId)
+    val overrideByDate = spec.overrides.associateBy { it.localDate }
+    val weeklyByDay = spec.weeklyWindows.groupBy { it.dayOfWeek }
+    var date = localDay(startInclusive, zone).plus(-1, DateTimeUnit.DAY)
+    var dayStart = date.atStartOfDayIn(zone).toEpochMilliseconds()
+    while (dayStart < endExclusive) {
+      val nextDate = date.plus(1, DateTimeUnit.DAY)
+      val nextDayStart = nextDate.atStartOfDayIn(zone).toEpochMilliseconds()
+      val override = overrideByDate[date.toString()]
+      val endMinutes =
+        override?.windows?.map { it.endMinute }
+          ?: weeklyByDay[date.calendarDayOfWeek()].orEmpty().map { it.endMinute }
+      if (endMinutes.any { atLocalMinute(date, it, zone) > nextDayStart }) return false
+      date = nextDate
+      dayStart = nextDayStart
     }
+    return true
   }
 
   fun capacityMinutes(
@@ -190,16 +236,25 @@ object WorkingCalendar {
       )
     }
 
+    return place(spec, effortMinutes, freeIntervals(spec, usableStart, usableEnd, busy).iterator())
+  }
+
+  /** The placement half of [propose]: fills [freeIntervals], in order, until the effort runs out. */
+  internal fun place(
+    spec: WorkingCalendarSpec,
+    effortMinutes: Int,
+    freeIntervals: Iterator<WorkingInterval>,
+  ): WorkingPlan {
     var remaining = effortMinutes
     val blocks = mutableListOf<WorkingInterval>()
-    freeIntervals(spec, usableStart, usableEnd, busy).forEach { free ->
-      if (remaining == 0) return@forEach
+    while (remaining > 0 && freeIntervals.hasNext()) {
+      val free = freeIntervals.next()
       val available = free.durationMinutes
       val wanted = minOf(remaining, spec.maximumChunkMinutes, available)
       val finalRemainder = remaining <= spec.minimumChunkMinutes
-      if (wanted < spec.minimumChunkMinutes && !finalRemainder) return@forEach
+      if (wanted < spec.minimumChunkMinutes && !finalRemainder) continue
       val minutes = minOf(wanted, remaining)
-      if (minutes <= 0) return@forEach
+      if (minutes <= 0) continue
       blocks += WorkingInterval(free.startAt, free.startAt + minutes * MILLIS_PER_MINUTE)
       remaining -= minutes
     }
