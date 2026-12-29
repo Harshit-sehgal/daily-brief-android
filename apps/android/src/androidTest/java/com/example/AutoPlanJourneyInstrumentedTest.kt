@@ -1,5 +1,6 @@
 package com.example
 
+import android.os.SystemClock
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -46,6 +48,8 @@ class AutoPlanJourneyInstrumentedTest {
   private val briefingRepository by lazy { BriefingRepository(context) }
   private val token = System.nanoTime().toString(16)
   private val boardId = "autoplan_board_$token"
+  private val otherBoardId = "autoplan_other_$token"
+  private val otherBoardName = "Other plan $token"
   private val estimated = "Estimated work $token"
   private val unestimated = "Unestimated work $token"
   private var settingsSnapshot: Map<String, String?> = emptyMap()
@@ -57,26 +61,101 @@ class AutoPlanJourneyInstrumentedTest {
         if (value == null) briefingRepository.deleteSetting(key)
         else briefingRepository.writeSetting(key, value)
       }
-      database.planDao().getAllItems(boardId).forEach { item ->
-        database.planDao().getBlocksForItem(item.id).forEach { database.planDao().deleteBlock(it) }
-        database.planDao().deleteItem(item)
+      listOf(boardId, otherBoardId).forEach { id ->
+        database.planDao().getAllItems(id).forEach { item ->
+          database.planDao().getBlocksForItem(item.id).forEach { database.planDao().deleteBlock(it) }
+          database.planDao().deleteItem(item)
+        }
+        database.openHelper.writableDatabase.execSQL(
+          "DELETE FROM plan_mutations WHERE boardId = ?",
+          arrayOf(id),
+        )
+        database.planDao().getBoard(id)?.let { database.planDao().deleteBoard(it) }
       }
-      database.openHelper.writableDatabase.execSQL(
-        "DELETE FROM plan_mutations WHERE boardId = ?",
-        arrayOf(boardId),
-      )
-      database.planDao().getBoard(boardId)?.let { database.planDao().deleteBoard(it) }
     }
   }
 
+  /** The planner runs beside the screen now, so each of these can happen while it is working. */
   @Test
-  fun aProposalWritesNothingUntilApplyAndThenUndoesInOneStep() {
+  fun aSecondTapIsOneQuestionAndTurningThePhoneKeepsIt() {
     seed()
+    val viewModel = openPlan()
+
+    // Both taps land before the first request can come back from the database.
+    composeRule.runOnIdle {
+      viewModel.proposePlan(days = 14)
+      viewModel.proposePlan(days = 14)
+    }
+    composeRule.activityRule.scenario.recreate()
+    composeRule.waitUntil(timeoutMillis = 15_000) { viewModel.autoPlan.value != null }
+    composeRule.waitUntilExactlyOneExists(hasTestTag("auto_plan_dialog"), timeoutMillis = 15_000)
+
+    composeRule.onNodeWithTag("auto_plan_cancel").performClick()
+    assertNoAnswerArrives(viewModel)
+  }
+
+  @Test
+  fun leavingThePlanDropsTheQuestionAndItsAnswer() {
+    seed()
+    val viewModel = openPlan()
+
+    composeRule.runOnIdle { viewModel.proposePlan(days = 14) }
+    composeRule.onNodeWithTag("tab_Calendar").performClick()
+    assertNoAnswerArrives(viewModel)
+    composeRule.onNodeWithTag("tab_Plan").performClick()
+
+    assertNoAnswerArrives(viewModel)
+  }
+
+  @Test
+  fun askingAgainOnAnotherBoardPlansThatBoard() {
+    seed()
+    val otherTask =
+      runBlocking {
+        seedBoard(otherBoardId, otherBoardName)
+        planRepository.saveItem(
+          PlanItemInput(boardId = otherBoardId, title = "Other work $token", effortMinutes = 60)
+        )
+      }
+    val viewModel = openPlan()
+
+    composeRule.runOnIdle {
+      viewModel.proposePlan(days = 14)
+      viewModel.setActivePlanBoard(otherBoardId)
+    }
+    composeRule.waitUntil(timeoutMillis = 15_000) {
+      viewModel.activePlanBoardId.value == otherBoardId
+    }
+    composeRule.runOnIdle { viewModel.proposePlan(days = 14) }
+    composeRule.waitUntil(timeoutMillis = 15_000) {
+      viewModel.autoPlan.value?.proposals.orEmpty().any { it.itemId == otherTask.id }
+    }
+    assertEquals(
+      setOf(otherTask.id),
+      viewModel.autoPlan.value?.proposals.orEmpty().map { it.itemId }.toSet(),
+    )
+  }
+
+  /** An absence has no event to wait for; planning this two-task board takes far under a second. */
+  private fun assertNoAnswerArrives(viewModel: BriefingViewModel) {
+    SystemClock.sleep(1_500)
+    composeRule.runOnIdle { assertNull(viewModel.autoPlan.value) }
+    composeRule.onNodeWithTag("auto_plan_dialog").assertDoesNotExist()
+  }
+
+  private fun openPlan(): BriefingViewModel {
     val viewModel = ViewModelProvider(composeRule.activity)[BriefingViewModel::class.java]
     composeRule.waitUntil(timeoutMillis = 15_000) {
       viewModel.activePlanBoardId.value == boardId && viewModel.planItems.value.size == 2
     }
     composeRule.onNodeWithTag("tab_Plan").performClick()
+    return viewModel
+  }
+
+  @Test
+  fun aProposalWritesNothingUntilApplyAndThenUndoesInOneStep() {
+    seed()
+    val viewModel = openPlan()
 
     val blocksBefore = runBlocking { database.planDao().getBlocksForBoard(boardId) }.size
     val historyBefore = runBlocking { planRepository.observeMutationHistory(boardId, 200).first() }.size
@@ -120,24 +199,35 @@ class AutoPlanJourneyInstrumentedTest {
     runBlocking {
       planRepository.ensureCatalog()
       settingsSnapshot =
-        listOf(SettingKeys.ACTIVE_PLAN_BOARD_ID, SettingKeys.PLAN_VIEW)
+        listOf(
+            SettingKeys.ACTIVE_PLAN_BOARD_ID,
+            SettingKeys.PLAN_VIEW,
+            // Switching boards publishes these for the older kanban screens.
+            SettingKeys.BOARDS,
+            SettingKeys.ACTIVE_BOARD,
+            SettingKeys.columnsForBoard(otherBoardName),
+          )
           .associateWith { briefingRepository.readSetting(it) }
-      val now = System.currentTimeMillis()
-      database.planDao().insertBoard(
-        PlanBoard(
-          id = boardId,
-          name = "Auto plan $token",
-          nameKey = "auto plan $token",
-          rank = database.planDao().maxBoardRank() + 10_000L,
-          createdAt = now,
-          updatedAt = now,
-        )
-      )
+      seedBoard(boardId, "Auto plan $token")
       briefingRepository.writeSetting(SettingKeys.ACTIVE_PLAN_BOARD_ID, boardId)
       planRepository.saveItem(
         PlanItemInput(boardId = boardId, title = estimated, effortMinutes = 60)
       )
       planRepository.saveItem(PlanItemInput(boardId = boardId, title = unestimated))
     }
+  }
+
+  private suspend fun seedBoard(id: String, name: String) {
+    val now = System.currentTimeMillis()
+    database.planDao().insertBoard(
+      PlanBoard(
+        id = id,
+        name = name,
+        nameKey = name.lowercase(),
+        rank = database.planDao().maxBoardRank() + 10_000L,
+        createdAt = now,
+        updatedAt = now,
+      )
+    )
   }
 }

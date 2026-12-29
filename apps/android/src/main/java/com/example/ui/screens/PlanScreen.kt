@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -1686,13 +1688,14 @@ private fun AutoPlanDialog(
     onDismissRequest = onDismiss,
     title = { Text("Plan my week") },
     text = {
-      Column(
+      // Lazy, because everything the planner could not place is listed: thousands of rows on a big
+      // plan. The width is fixed so the dialog does not resize as rows of other lengths scroll in.
+      LazyColumn(
         verticalArrangement = Arrangement.spacedBy(Space.sm),
-        modifier =
-          Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()).testTag("auto_plan"),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp).testTag("auto_plan"),
       ) {
-        Text(result.explanation, style = MaterialTheme.typography.bodyMedium)
-        result.proposals.forEach { proposal ->
+        item { Text(result.explanation, style = MaterialTheme.typography.bodyMedium) }
+        items(result.proposals) { proposal ->
           Column {
             Text(
               "${titles[proposal.itemId] ?: "Task"} · ${formatter.mediumDay(proposal.startAt)} " +
@@ -1708,13 +1711,15 @@ private fun AutoPlanDialog(
           }
         }
         if (result.unplaced.isNotEmpty()) {
-          Text(
-            "Not planned",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.testTag("auto_plan_unplaced"),
-          )
-          result.unplaced.forEach { unplaced ->
+          item {
+            Text(
+              "Not planned",
+              style = MaterialTheme.typography.bodyMedium,
+              fontWeight = FontWeight.SemiBold,
+              modifier = Modifier.testTag("auto_plan_unplaced"),
+            )
+          }
+          items(result.unplaced) { unplaced ->
             Text(
               "${titles[unplaced.itemId] ?: "Task"} - ${unplaced.reason}",
               style = MaterialTheme.typography.bodySmall,
