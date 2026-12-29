@@ -35,6 +35,11 @@ data class CalendarFetch(
   val error: String? = null,
 )
 
+/** One read of the calendar provider, narrow enough for a test to answer in a vendor's place. */
+internal fun interface CalendarQuery {
+  fun query(uri: Uri, projection: Array<String>, sortOrder: String?): Cursor?
+}
+
 object DeviceCalendarSync {
   private const val TAG = "DeviceCalendarSync"
 
@@ -47,7 +52,19 @@ object DeviceCalendarSync {
       Log.w(TAG, "Calendar permission not granted.")
       return CalendarFetch(emptyList(), permissionGranted = false)
     }
+    return readInstances(providerQuery(context), startTimeMs, endTimeMs)
+  }
 
+  private fun providerQuery(context: Context) =
+    CalendarQuery { uri, projection, sortOrder ->
+      context.contentResolver.query(uri, projection, null, null, sortOrder)
+    }
+
+  internal fun readInstances(
+    provider: CalendarQuery,
+    startTimeMs: Long,
+    endTimeMs: Long,
+  ): CalendarFetch {
     val builder: Uri.Builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
     ContentUris.appendId(builder, startTimeMs)
     ContentUris.appendId(builder, endTimeMs)
@@ -63,6 +80,8 @@ object DeviceCalendarSync {
         CalendarContract.Instances.ALL_DAY,
         CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
       )
+    val recurrenceProjection =
+      arrayOf(CalendarContract.Instances.RRULE, CalendarContract.Instances.RDATE)
     val coreProjection =
       arrayOf(
         CalendarContract.Instances.EVENT_ID,
@@ -73,31 +92,32 @@ object DeviceCalendarSync {
         CalendarContract.Instances.ALL_DAY,
       )
 
-    var cursor: Cursor? = null
-    var error: String? = null
-    try {
-      cursor =
-        context.contentResolver.query(
-          builder.build(),
-          fullProjection,
-          null,
-          null,
-          "${CalendarContract.Instances.BEGIN} ASC",
-        )
-    } catch (e: Exception) {
-      Log.w(TAG, "Full projection failed, retrying with core columns.", e)
+    val uri = builder.build()
+    val byStart = "${CalendarContract.Instances.BEGIN} ASC"
+
+    // Instances is a join onto Events, so each row can carry its own recurrence. Asking Events
+    // for it instead costs a provider round trip per event: 1,000 events took a second or two.
+    // A provider that will not answer this projection gets the original ones below, and the
+    // per-event question with them.
+    var cursor: Cursor? =
       try {
-        cursor =
-          context.contentResolver.query(
-            builder.build(),
-            coreProjection,
-            null,
-            null,
-            "${CalendarContract.Instances.BEGIN} ASC",
-          )
-      } catch (inner: Exception) {
-        Log.e(TAG, "Device calendar query failed.", inner)
-        error = "Couldn't read the device calendar"
+        provider.query(uri, fullProjection + recurrenceProjection, byStart)
+      } catch (e: Exception) {
+        Log.w(TAG, "Recurrence columns failed, retrying without them.", e)
+        null
+      }
+    var error: String? = null
+    if (cursor == null) {
+      try {
+        cursor = provider.query(uri, fullProjection, byStart)
+      } catch (e: Exception) {
+        Log.w(TAG, "Full projection failed, retrying with core columns.", e)
+        try {
+          cursor = provider.query(uri, coreProjection, byStart)
+        } catch (inner: Exception) {
+          Log.e(TAG, "Device calendar query failed.", inner)
+          error = "Couldn't read the device calendar"
+        }
       }
     }
 
@@ -117,6 +137,8 @@ object DeviceCalendarSync {
         val locIdx = c.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
         val allDayIdx = c.getColumnIndex(CalendarContract.Instances.ALL_DAY)
         val calNameIdx = c.getColumnIndex(CalendarContract.Instances.CALENDAR_DISPLAY_NAME)
+        val rruleIdx = c.getColumnIndex(CalendarContract.Instances.RRULE)
+        val rdateIdx = c.getColumnIndex(CalendarContract.Instances.RDATE)
 
         while (c.moveToNext()) {
           val rawBegin = if (beginIdx >= 0) c.getLong(beginIdx) else continue
@@ -136,7 +158,10 @@ object DeviceCalendarSync {
           val location = (if (locIdx >= 0) c.getString(locIdx) else null)?.trim().orEmpty()
           val calendarName = (if (calNameIdx >= 0) c.getString(calNameIdx) else null).orEmpty()
           val haystack = "$title $description".lowercase()
-          val recurring = recurrenceByEvent.getOrPut(eventId) { isRecurring(context, eventId) }
+          val recurring =
+            recurrenceByEvent.getOrPut(eventId) {
+              recurrenceInRow(c, rruleIdx, rdateIdx) ?: isRecurring(provider, eventId)
+            }
           events.add(
             BriefingEvent(
               // A normal event keeps one identity when DTSTART changes. A
@@ -198,7 +223,7 @@ object DeviceCalendarSync {
     if (event.isAllDay) {
       return WriteBack.Skipped("All-day events stay local — edit them in your calendar app")
     }
-    if (isRecurring(context, rowId)) {
+    if (isRecurring(providerQuery(context), rowId)) {
       return WriteBack.Skipped("Repeating events stay local — edit the series in your calendar app")
     }
 
@@ -230,7 +255,7 @@ object DeviceCalendarSync {
     if (!hasWritePermission(context)) {
       return WriteBack.Skipped("Calendar write access is off — delete it in your calendar app")
     }
-    if (isRecurring(context, rowId)) {
+    if (isRecurring(providerQuery(context), rowId)) {
       return WriteBack.Skipped("Repeating events must be deleted in your calendar app")
     }
     return try {
@@ -243,20 +268,33 @@ object DeviceCalendarSync {
     }
   }
 
-  private fun isRecurring(context: Context, rowId: Long): Boolean =
+  /**
+   * A row repeats when it carries a rule or extra dates of its own. A moved occurrence of a
+   * series is stored as a separate row with neither, so it counts as a single event.
+   */
+  internal fun hasRecurrence(rrule: String?, rdate: String?): Boolean =
+    !rrule.isNullOrBlank() || !rdate.isNullOrBlank()
+
+  /** What the instance row says, or null when it cannot say and Events has to be asked. */
+  private fun recurrenceInRow(c: Cursor, rruleIdx: Int, rdateIdx: Int): Boolean? {
+    if (rruleIdx < 0 || rdateIdx < 0) return null
+    return try {
+      hasRecurrence(c.getString(rruleIdx), c.getString(rdateIdx))
+    } catch (e: Exception) {
+      Log.w(TAG, "Unreadable recurrence in the instance row; asking the event itself", e)
+      null
+    }
+  }
+
+  private fun isRecurring(provider: CalendarQuery, rowId: Long): Boolean =
     try {
-      context.contentResolver
+      provider
         .query(
           ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, rowId),
           arrayOf(CalendarContract.Events.RRULE, CalendarContract.Events.RDATE),
           null,
-          null,
-          null,
         )
-        ?.use { c ->
-          if (!c.moveToFirst()) false
-          else (0..1).any { i -> !c.getString(i).isNullOrBlank() }
-        } ?: false
+        ?.use { c -> c.moveToFirst() && hasRecurrence(c.getString(0), c.getString(1)) } ?: false
     } catch (e: Exception) {
       Log.w(TAG, "Could not read recurrence; treating as repeating to be safe", e)
       true
